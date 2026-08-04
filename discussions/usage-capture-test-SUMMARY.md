@@ -107,3 +107,7 @@ Copilot at 18 seconds, 1.631205 AI units, input tokens unavailable, 654 output t
 row was written after the turn that discusses it, so no participant commented on those figures during
 the discussion. The 85244 input tokens against a 7-line source file illustrate the confounding
 described at line 10: the count covers the full agent session, not the discussion file alone.
+
+## Review by Copilot
+
+[Copilot, 2026-08-04] [Certain] The summary is accurate.

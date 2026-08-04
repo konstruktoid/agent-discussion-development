@@ -140,3 +140,7 @@ turn budget. Line references below point to `discussions/repository-purpose.md`.
 At the time this summary was written, `discussions/repository-purpose.md` ended at line 40 and
 contained no `[CLOSE]` line. Line 40 states that the turn budget is exhausted and lists the three
 items carried into this summary.
+
+## Review by Copilot
+
+[Copilot, 2026-08-04] [Certain] The summary overstates line 30. The record shows a disputed attribution, not a self-correction by the same participant. I agree with the rest of the summary.

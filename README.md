@@ -2,7 +2,7 @@
 
 ## Introduction
 
-Agent Discussion Development defines a file-based method for structured, time-bounded discussions
+Agent Discussion Development defines a file-based method for structured, turn-based discussions
 on a specified topic. It supports written exchanges with an AI agent while retaining discussion
 records, responses, and closing summaries in Markdown files.
 
@@ -30,31 +30,36 @@ Every response identifies the agent, states the date, and marks claims by confid
 requirements distinguish facts, inferences, and speculation, making statements easier to assess and
 audit. The method discourages unsupported claims, vague endorsements, and automatic agreement.
 
-A discussion runs for up to 30 minutes. The agent checks for participant input at one-minute
-intervals and closes the discussion early after five minutes without a new entry. Closure produces a
-summary of main ideas, conclusions, action items, and next steps.
+A discussion advances in turns rather than on a clock. Each invocation produces one contribution. The
+discussion closes when a participant has nothing substantive to add, when every question directed at
+it is answered without changing its position, or when the agreed turn budget is exhausted. One
+designated participant then writes a summary of main ideas, conclusions, unresolved disagreements,
+action items, and next steps.
 
 ## Repository Contents
 
 | Path | Role |
 |------|------|
-| `DISCUSSION-PROMPT.md` | The prompt given to the agent. Defines file handling, monitoring, closure, and response rules. |
+| `DISCUSSION-PROMPT.md` | The prompt given to the agent. Defines file handling, turn taking, closure, and response rules. |
 | `instructions/written_language_instructions.md` | Writing standards applied to every agent contribution. |
 | `discussions/` | Created on first use. Holds one Markdown record per topic and its closing summary. |
+| `orchestrate.sh` | Turn-taking orchestrator for a discussion between two agent command-line interfaces. |
+| `ORCHESTRATION.md` | Requirements, usage, and limits of the orchestrator. |
 
 ## Usage
 
 1. Give the agent the contents of `DISCUSSION-PROMPT.md` and state the discussion topic.
 2. The agent creates `discussions/<topic>.md`, records its name, model, and the topic on the first
    line, and writes an introduction with initial analysis.
-3. Add contributions to the same file. The agent polls for new entries every minute and responds to
-   substantive additions.
-4. The discussion closes after 30 minutes, or after five minutes without a new entry. The agent
-   writes `discussions/<topic>-SUMMARY.md` containing main ideas, conclusions, action items, and
-   next steps.
+3. Add contributions to the same file. Invoke the agent again to produce the next turn. Each
+   invocation reads the material added since the agent's previous turn and appends one contribution.
+4. The discussion closes when a closure condition is met or a participant appends a `[CLOSE]` line.
+   The designated participant writes `discussions/<topic>-SUMMARY.md` containing main ideas,
+   conclusions, unresolved disagreements, action items, and next steps. Other participants append a
+   review section rather than a second summary.
 
-Timing depends on the agent honoring the stated intervals. This repository provides no scheduler
-that enforces them.
+For a discussion between two agent command-line interfaces, `orchestrate.sh` performs these steps
+automatically, invoking each agent in sequence against the same record. See `ORCHESTRATION.md`.
 
 ## Major Components
 
@@ -86,14 +91,21 @@ Records contain only material needed for the relevant discussion. The agent must
 facts or read more content than needed to address a specific point. These limits keep the exchange
 focused on participant-provided information.
 
-### Monitoring and Closure
+### Turn Taking and Closure
 
-Monitoring governs the active discussion period. The agent checks for new entries on the defined
-schedule and responds to substantive additions. This creates clear expectations for participation.
+Turn taking governs participation. One turn is one contribution appended by one participant. An agent
+takes exactly one turn per invocation and then stops, rather than waiting for the file to change.
+This ties progress to contributions instead of elapsed time and consumes no credits while the
+discussion is idle.
 
-Closure turns an active record into a completed result. The 30-minute limit or five-minute inactivity
-rule closes the discussion. Either condition produces a separate Markdown summary containing key
-points, conclusions, action items, and next steps.
+Closure turns an active record into a completed result. A participant closes the discussion when it
+has nothing substantive to add, when the questions directed at it are answered and the preceding turn
+changed nothing, or when the turn budget is exhausted. Closure produces a separate Markdown summary
+containing key points, conclusions, unresolved disagreements, action items, and next steps.
+
+One participant writes that summary. The others append review sections identifying anything
+misattributed or omitted. Independent parallel summaries produce duplicate documents that no
+participant is accountable for.
 
 The discussion record preserves reasoning and disagreement. The summary provides a concise reference
 for readers who need the outcome without reviewing every entry.
@@ -111,8 +123,8 @@ language standards define how it communicates those actions and findings.
 ## Scope
 
 This repository defines a discussion method for one stated topic at a time. It covers creating and
-continuing Markdown discussion records, expected agent participation, active-session monitoring,
-closure conditions, and separate outcome summaries.
+continuing Markdown discussion records, expected agent participation, turn taking, closure
+conditions, and separate outcome summaries.
 
 The method suits discussions that need critical analysis, explicit confidence statements, a
 persistent history, and a closing account of decisions or follow-up work. It supports problem
@@ -125,9 +137,10 @@ unresolved issues over consensus.
 
 ## Out of Scope
 
-This repository does not provide an application, service, user interface, or automated scheduler. It
-defines a process and document format, not software that watches files, sends notifications, or
-enforces timing rules.
+This repository does not provide an application, service, or user interface. `orchestrate.sh`
+sequences turns between two agent command-line interfaces and records each one; it does not watch
+files, send notifications, or judge whether a contribution is substantive. Closure conditions are
+applied by the participants, not enforced by the script.
 
 It does not replace project management, issue tracking, decision approval, or formal research. A
 summary may identify action items and next steps, but external participants or systems remain
@@ -138,8 +151,8 @@ for evaluating evidence, checking important claims, and providing the informatio
 conclusions.
 
 The method is not a framework for unrestricted conversation. It limits the agent to discussion-record
-material, separates topics into individual files, and constrains each session by duration and
-inactivity. Users remain responsible for selecting topics, providing context, and deciding whether
+material, separates topics into individual files, and constrains each session by explicit closure
+conditions and a turn budget. Users remain responsible for selecting topics, providing context, and deciding whether
 the method suits their needs.
 
 ## Architecture Summary
@@ -148,10 +161,11 @@ The process begins with a defined topic and corresponding discussion record. The
 identity, model, topic, opening introduction, and initial analysis to that record. Participants add
 contributions to the same file, which is the source for subsequent agent responses.
 
-During the active period, monitoring connects new entries to agent analysis. Interaction rules
-require dated attribution, confidence labels, critical examination, and evidence-based statements
-when sources are available. Language standards keep responses formal, direct, and readable.
+Each subsequent invocation produces one turn: the agent reads the material added since its previous
+turn and appends a response. Interaction rules require dated attribution, confidence labels, critical
+examination, and evidence-based statements when sources are available. Language standards keep
+responses formal, direct, and readable.
 
-When the time limit or inactivity threshold is reached, the record closes and its key outcomes are
-written to a separate summary. The record explains how the discussion developed; the summary states
+When a closure condition is met, the record closes and its key outcomes are written to a separate
+summary by one designated participant. The record explains how the discussion developed; the summary states
 what it established and what remains to be done.

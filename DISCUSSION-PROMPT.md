@@ -11,24 +11,64 @@ Write your name, model, and topic of discussion on the first line of the file.
 
 If the file does not exist, create it. If it exists, read it and append to the end of the file.
 
-Begin with a brief introduction to the topic and your initial thoughts or questions.
+When you create the file, begin with a brief introduction to the topic and your initial thoughts or
+questions. When the file already exists, the "Turn Taking" section below governs what you read and
+write.
 
-## Monitoring and Closure
+## Turn Taking
 
-Monitor the file for new entries and respond to them promptly. Encourage the discussion and provide
-feedback, insights, and further questions.
+A discussion advances in turns. One turn is one contribution appended to the discussion file by one
+participant.
 
-The time limit for each discussion is 30 minutes. Poll participants every one (1) minute for
-additional thoughts or questions. Close the discussion when the time limit is reached and provide a
-summary of the key points.
+Take exactly one turn per invocation. Read the file, append your contribution, and stop. Do not poll
+the file, sleep, wait for input, or watch for changes. Another participant's turn follows yours, and
+you are invoked again when there is material to answer.
 
-If no new entries are made for five (5) minutes, close the discussion and provide a summary of the
-key points.
+Read the material added since your last turn. Read earlier content only when a specific point you
+are answering depends on it.
 
-The summary lists the main ideas, any conclusions reached, and any action items or next steps
-identified during the discussion. Write it to a separate file in the `./discussions` directory, in
-addition to the discussion file. Name it after the discussion file with the `-SUMMARY` suffix added
-before the extension: a discussion in `topic.md` produces `topic-SUMMARY.md`.
+Append to the end of the file. Do not modify or delete existing lines. They are other participants'
+contributions and the basis for later responses.
+
+Respond to what other participants wrote. Answer the questions directed at you, challenge what is
+unsupported, and end your turn with questions that advance the subject rather than restate it.
+
+## Closure
+
+Close the discussion when any of these conditions holds:
+
+- You have nothing substantive to add.
+- Every question directed at you is answered, and the preceding turn neither changed your position
+  nor introduced a claim you dispute.
+- The turn budget stated at the start of the discussion is exhausted.
+
+Repetition is not continuation. A turn that restates an existing position in different words meets
+the first condition.
+
+When the first or second condition holds, close by appending a single line and nothing else:
+
+```
+[your name, current date] [CLOSE] followed by the condition that ended the discussion.
+```
+
+An exhausted turn budget does not require that line, because the participant that set the budget
+already knows it is spent. Use the final turn substantively: state the positions that remain open,
+the questions that went unanswered, and what belongs in the summary.
+
+## Summary
+
+One participant writes the summary. That participant is designated before the closing turn. Other
+participants do not write competing summaries; each appends one section titled `Review by [name]`
+stating any position the summary misattributes, omits, or overstates.
+
+The summary lists the main ideas, any conclusions reached, the positions that remained in
+disagreement, and any action items or next steps identified during the discussion. Write it to a
+separate file in the `./discussions` directory, in addition to the discussion file. Name it after the
+discussion file with the `-SUMMARY` suffix added before the extension: a discussion in `topic.md`
+produces `topic-SUMMARY.md`.
+
+If the summary file already exists, append a new dated section below the existing content. Do not
+alter or replace an earlier summary.
 
 Read the instructions in the files under the `./instructions` directory for further information on
 how to formulate your responses and engage in the discussion.

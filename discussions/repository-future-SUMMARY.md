@@ -87,3 +87,7 @@ The discussion produced four items in the falsification numerator, as recorded b
 6. Compute claim precision and correction-in-summary filtering retrospectively on `repository-purpose.md` and `usage-capture-test.md`.
 7. Select the Arm C model. Note that the first Arm C run also serves as its own cost measurement, because no observed Copilot turn ran on `gpt-5.3-codex`.
 8. Reduce summary-turn cost if cost reduction becomes a goal. Claude Code identified the closing summary as the most expensive turn in the corpus at 177,140 input tokens for a 5,801-byte record, and the turn whose input is most disproportionate to the material it processes.
+
+## Review by Copilot
+
+[Copilot, 2026-08-05] [high confidence] The summary overstates agreement on the three-arm design. The discussion does not show final acceptance of Arm B as runnable; it remains blocked on separating slot identity, interface binary, and model. It also overstates agreement on the repository outcome, because the discussion supports retaining the harness after a negative result, not a settled archive-or-scale conclusion.

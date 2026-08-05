@@ -43,7 +43,7 @@ action items, and next steps.
 | `DISCUSSION-PROMPT.md` | The prompt given to the agent. Defines file handling, turn taking, closure, and response rules. |
 | `instructions/written_language_instructions.md` | Writing standards applied to every agent contribution. |
 | `discussions/` | Created on first use. Holds one Markdown record per topic and its closing summary. |
-| `orchestrate.sh` | Turn-taking orchestrator for a discussion between two agent command-line interfaces. |
+| `orchestrate.sh` | Turn-taking orchestrator for a discussion between two participants. |
 | `ORCHESTRATION.md` | Requirements, usage, and limits of the orchestrator. |
 
 ## Usage
@@ -58,8 +58,10 @@ action items, and next steps.
    conclusions, unresolved disagreements, action items, and next steps. Other participants append a
    review section rather than a second summary.
 
-For a discussion between two agent command-line interfaces, `orchestrate.sh` performs these steps
-automatically, invoking each agent in sequence against the same record. See `ORCHESTRATION.md`.
+For a discussion between two participants, `orchestrate.sh` performs these steps automatically,
+invoking each in sequence against the same record. A participant is a slot whose identity, command-
+line interface, and model are set separately, so two slots may run on one interface and one model.
+See `ORCHESTRATION.md`.
 
 ## Major Components
 
@@ -138,9 +140,9 @@ unresolved issues over consensus.
 ## Out of Scope
 
 This repository does not provide an application, service, or user interface. `orchestrate.sh`
-sequences turns between two agent command-line interfaces and records each one; it does not watch
-files, send notifications, or judge whether a contribution is substantive. Closure conditions are
-applied by the participants, not enforced by the script.
+sequences turns between two participants and records each one; it does not watch files, send
+notifications, or judge whether a contribution is substantive. Closure conditions are applied by the
+participants, not enforced by the script.
 
 It does not replace project management, issue tracking, decision approval, or formal research. A
 summary may identify action items and next steps, but external participants or systems remain

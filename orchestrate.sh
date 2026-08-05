@@ -2,8 +2,12 @@
 #
 # Turn-taking orchestrator for file-based agent discussions.
 #
-# Invokes two agent CLIs alternately against one Markdown discussion record.
-# Exactly one agent runs at a time, so concurrent writes cannot occur.
+# Invokes two participants alternately against one Markdown discussion record.
+# Exactly one participant runs at a time, so concurrent writes cannot occur.
+#
+# A participant is a slot: an identity in the record, independent of the
+# interface that speaks for it and the model behind that interface. Two slots
+# may share an interface, which is what lets one model argue against itself.
 # See ORCHESTRATION.md for design notes and limits.
 
 set -Eeuo pipefail
@@ -16,6 +20,14 @@ readonly PROGNAME="${0##*/}"
 # stays well inside any filesystem limit.
 readonly TOPIC_PATTERN='^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$'
 readonly COUNT_PATTERN='^[0-9]+$'
+
+# A slot id reaches a log filename and column 2 of the state file, so it is held
+# to the topic rules and kept short. A model reaches an agent's argument vector.
+# A display name reaches a prompt and a commit message subject, so it may not
+# carry a control character, but is otherwise free text.
+readonly SLOT_ID_PATTERN='^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$'
+readonly MODEL_PATTERN='^[A-Za-z0-9][A-Za-z0-9._:/-]{0,63}$'
+readonly NAME_PATTERN='^[^[:cntrl:]]{1,64}$'
 
 # take_turn statuses. Any other non-zero status is a failure.
 readonly TURN_CONTINUE=0
@@ -34,7 +46,7 @@ TODAY=''
 TOPIC=''
 SUBJECT=''
 ROUNDS=6
-FIRST='copilot'
+FIRST=''
 SECOND=''
 CLOSER=''
 COMMIT=1
@@ -42,6 +54,14 @@ DRY_RUN=0
 TAIL=300
 CLAUDE_MODEL="${CLAUDE_MODEL:-opus}"
 COPILOT_MODEL="${COPILOT_MODEL:-auto}"
+
+# The participant slots, in the order they were declared. SLOT_ORDER holds the
+# ids; the three maps hold each slot's interface, model, and display name.
+# Keyed by slot id, which is validated against SLOT_ID_PATTERN before use.
+declare -a SLOT_ORDER=()
+declare -A SLOT_AGENT=()
+declare -A SLOT_MODEL=()
+declare -A SLOT_NAME=()
 
 err() {
   printf '%s: %s\n' "${PROGNAME}" "$*" >&2
@@ -58,8 +78,10 @@ die() {
 
 trap 'err "failed at line ${LINENO}: ${BASH_COMMAND}"' ERR
 
+# Unquoted delimiter: the model defaults are shown as they are configured, so
+# the reader sees the values this invocation would use rather than a fixed word.
 usage() {
-  cat <<'EOF'
+  cat <<EOF
 Usage: ./orchestrate.sh --topic <slug> [options]
 
 Required:
@@ -68,27 +90,57 @@ Required:
 Options:
   --subject <text>      Subject statement for a new discussion. Required when
                         the discussion file does not yet exist.
-  --rounds <n>          Maximum rounds. One round is one turn per agent.
+  --rounds <n>          Maximum rounds. One round is one turn per participant.
                         Default 6.
-  --first <agent>       Agent that opens: claude or copilot. Default copilot.
-  --closer <agent>      Agent that writes the summary. Default: the agent that
+  --first <slot>        Slot that opens. Default: the first slot declared.
+  --closer <slot>       Slot that writes the summary. Default: the slot that
                         did not open.
   --tail <n>            When resuming a discussion that has no recorded turns,
-                        start both agents this many lines from the end instead
-                        of at line 1. Default 300. Use 0 to read from the start.
+                        start both participants this many lines from the end
+                        instead of at line 1. Default 300. Use 0 to read from
+                        the start.
   --no-commit           Do not create a git commit after each turn.
   --dry-run             Print the prompts and the invocation plan without
                         calling either agent.
   -h, --help            Show this message.
 
+Participant slots:
+  --slot <id>           Declare a participant. Give it exactly twice, or omit
+                        it entirely for the default pair. The id identifies the
+                        slot in the state file, the log filenames, --first, and
+                        --closer. The three options below modify the most
+                        recently declared slot.
+  --agent <interface>   Interface that speaks for the slot: claude or copilot.
+                        Default: the slot id, when it is claude or copilot.
+  --model <model>       Model for that interface. Default: CLAUDE_MODEL or
+                        COPILOT_MODEL according to the interface.
+  --name <text>         Display name used in the record, the prompts, and the
+                        commit messages. Default: the interface's usual name
+                        when the slot id names an interface, otherwise the id.
+
+  A slot's identity, its interface, and its model are independent, so one
+  interface may occupy both slots. Two slots sharing an interface must still
+  differ in id and in display name, or their turns are indistinguishable in the
+  record and in the state file.
+
+  Default pair, used when --slot is absent:
+    --slot copilot --agent copilot --model ${COPILOT_MODEL} --name Copilot
+    --slot claude  --agent claude  --model ${CLAUDE_MODEL} --name "Claude Code"
+
+  One model in both slots:
+    --slot claude-a --agent claude --name "Claude A" \\
+    --slot claude-b --agent claude --name "Claude B"
+
 Environment:
-  CLAUDE_MODEL          Model alias for Claude Code. Default opus.
-  COPILOT_MODEL         Model for Copilot CLI. Default auto.
+  CLAUDE_MODEL          Default model for slots on the claude interface.
+                        Currently ${CLAUDE_MODEL}.
+  COPILOT_MODEL         Default model for slots on the copilot interface.
+                        Currently ${COPILOT_MODEL}.
 
 Termination:
-  The run stops at the round cap, when an agent appends a [CLOSE] line, or when
-  an agent appends nothing. A summary phase then runs unless the run was stopped
-  by a signal.
+  The run stops at the round cap, when a participant appends a [CLOSE] line, or
+  when a participant appends nothing. A summary phase then runs unless the run
+  was stopped by a signal.
 
 Exit status:
   0 success, 64 usage error, 65 invalid input, 69 discussion record missing,
@@ -102,14 +154,97 @@ require_value() {
   ((count >= 2)) || die 64 "${option} requires a value"
 }
 
+# Registers a slot id and creates its map entries. The id is validated here
+# rather than in validate_config, because it becomes an associative array key
+# the moment it is accepted.
+# Globals: writes SLOT_ORDER, SLOT_AGENT, SLOT_MODEL, SLOT_NAME
+# Arguments: slot id
+declare_slot() {
+  local id="$1"
+  [[ ${id} =~ ${SLOT_ID_PATTERN} ]] || die 65 "invalid --slot id: ${id}"
+  [[ ${id} != *..* ]] || die 65 "invalid --slot id: ${id}"
+  [[ -z ${SLOT_AGENT[${id}]+set} ]] || die 65 "--slot ${id} declared twice"
+  ((${#SLOT_ORDER[@]} < 2)) || die 65 'at most two --slot options are supported'
+
+  SLOT_ORDER+=("${id}")
+  # Empty means "not given". apply_slot_defaults fills each one in.
+  SLOT_AGENT["${id}"]=''
+  SLOT_MODEL["${id}"]=''
+  SLOT_NAME["${id}"]=''
+}
+
+# Supplies the default pair when no slot was declared, then fills in the fields
+# each declared slot left unset. A slot whose id is not an interface name must
+# state its interface: guessing one would silently run the wrong binary.
+# Globals: reads SLOT_ORDER, writes SLOT_AGENT, SLOT_MODEL, SLOT_NAME
+apply_slot_defaults() {
+  local id
+
+  if ((${#SLOT_ORDER[@]} == 0)); then
+    declare_slot copilot
+    declare_slot claude
+  fi
+
+  for id in "${SLOT_ORDER[@]}"; do
+    if [[ -z ${SLOT_AGENT[${id}]} ]]; then
+      case "${id}" in
+        claude | copilot) SLOT_AGENT["${id}"]="${id}" ;;
+        *) die 65 "--slot ${id} needs --agent claude or --agent copilot" ;;
+      esac
+    fi
+    if [[ -z ${SLOT_MODEL[${id}]} ]]; then
+      case "${SLOT_AGENT[${id}]}" in
+        claude) SLOT_MODEL["${id}"]="${CLAUDE_MODEL}" ;;
+        copilot) SLOT_MODEL["${id}"]="${COPILOT_MODEL}" ;;
+      esac
+    fi
+    if [[ -z ${SLOT_NAME[${id}]} ]]; then
+      case "${id}" in
+        claude) SLOT_NAME["${id}"]='Claude Code' ;;
+        copilot) SLOT_NAME["${id}"]='Copilot' ;;
+        *) SLOT_NAME["${id}"]="${id}" ;;
+      esac
+    fi
+  done
+}
+
 # Writes the configuration globals. Rejects an unknown option rather than
 # ignoring it, so a typo does not silently run with a default.
+#
+# --agent, --model, and --name modify the slot named by the most recent --slot.
+# The parser therefore carries that id forward, and rejects the three when no
+# slot has been declared rather than attaching them to a slot chosen by default.
 parse_args() {
+  local slot=''
   while (($# > 0)); do
     case "$1" in
       --topic)
         require_value "$1" $#
         TOPIC="$2"
+        shift 2
+        ;;
+      --slot)
+        require_value "$1" $#
+        declare_slot "$2"
+        slot="$2"
+        shift 2
+        ;;
+      --agent)
+        require_value "$1" $#
+        [[ -n ${slot} ]] || die 64 '--agent must follow a --slot'
+        SLOT_AGENT["${slot}"]="$2"
+        shift 2
+        ;;
+      --model)
+        require_value "$1" $#
+        [[ -n ${slot} ]] || die 64 '--model must follow a --slot'
+        SLOT_MODEL["${slot}"]="$2"
+        shift 2
+        ;;
+      --name)
+        require_value "$1" $#
+        [[ -n ${slot} ]] || die 64 '--name must follow a --slot'
+        SLOT_NAME["${slot}"]="$2"
         shift 2
         ;;
       --subject)
@@ -171,28 +306,62 @@ validate_config() {
   ((ROUNDS >= 1)) || die 65 '--rounds must be at least 1'
   [[ ${TAIL} =~ ${COUNT_PATTERN} ]] || die 65 "--tail is not a number: ${TAIL}"
 
-  case "${FIRST}" in
-    claude | copilot) ;;
-    *) die 65 '--first must be claude or copilot' ;;
-  esac
+  apply_slot_defaults
+  validate_slots
 
-  SECOND="$(other_agent "${FIRST}")"
+  # Ordering is by declaration unless --first names the other slot.
+  FIRST="${FIRST:-${SLOT_ORDER[0]}}"
+  slot_exists "${FIRST}" || die 65 "--first is not a declared slot: ${FIRST}"
+  SECOND="$(other_slot "${FIRST}")"
+
   [[ -n ${CLOSER} ]] || CLOSER="${SECOND}"
+  slot_exists "${CLOSER}" || die 65 "--closer is not a declared slot: ${CLOSER}"
+}
 
-  case "${CLOSER}" in
-    claude | copilot) ;;
-    *) die 65 '--closer must be claude or copilot' ;;
-  esac
+# Checks every slot field that reaches a filename, an argument vector, a prompt,
+# or a commit message. Two slots may share an interface and a model, but not an
+# id or a display name: the record and the state file identify a turn by those
+# two alone, so a collision makes the participants indistinguishable.
+# Globals: reads SLOT_ORDER, SLOT_AGENT, SLOT_MODEL, SLOT_NAME
+validate_slots() {
+  local id
+
+  ((${#SLOT_ORDER[@]} == 2)) ||
+    die 65 "exactly two slots are required, ${#SLOT_ORDER[@]} declared"
+
+  for id in "${SLOT_ORDER[@]}"; do
+    case "${SLOT_AGENT[${id}]}" in
+      claude | copilot) ;;
+      *) die 65 "--agent for slot ${id} must be claude or copilot" ;;
+    esac
+    [[ ${SLOT_MODEL[${id}]} =~ ${MODEL_PATTERN} ]] ||
+      die 65 "invalid --model for slot ${id}: ${SLOT_MODEL[${id}]}"
+    # The value is deliberately not echoed. It failed because it holds a control
+    # character, and printing it back would break the diagnostic across lines.
+    [[ ${SLOT_NAME[${id}]} =~ ${NAME_PATTERN} ]] ||
+      die 65 "invalid --name for slot ${id}: empty, over 64 characters, or holding a control character"
+  done
+
+  [[ ${SLOT_NAME[${SLOT_ORDER[0]}]} != "${SLOT_NAME[${SLOT_ORDER[1]}]}" ]] ||
+    die 65 "both slots use the display name: ${SLOT_NAME[${SLOT_ORDER[0]}]}"
 }
 
 # PATH is deliberately not overridden. This script runs interactively from a
 # working copy, and both agent CLIs are commonly installed under a user prefix
 # that a fixed PATH would hide.
 check_dependencies() {
-  local command_name
+  local command_name id
   local -a required=()
 
-  ((DRY_RUN == 1)) || required+=(claude copilot)
+  # Only the interfaces the configured slots actually use. A run with both slots
+  # on one interface must not fail for want of the other.
+  if ((DRY_RUN == 0)); then
+    for id in "${SLOT_ORDER[@]}"; do
+      if [[ " ${required[*]-} " != *" ${SLOT_AGENT[${id}]} "* ]]; then
+        required+=("${SLOT_AGENT[${id}]}")
+      fi
+    done
+  fi
   ((COMMIT == 0)) || required+=(git)
 
   for command_name in ${required[@]+"${required[@]}"}; do
@@ -243,19 +412,23 @@ prepare_paths() {
   fi
 }
 
-display_name() {
-  case "$1" in
-    claude) printf 'Claude Code\n' ;;
-    copilot) printf 'Copilot\n' ;;
-    *) printf '%s\n' "$1" ;;
-  esac
+# Arguments: slot id. Returns 0 when the slot was declared.
+slot_exists() {
+  [[ -n ${SLOT_AGENT[${1}]+set} ]]
 }
 
-other_agent() {
-  case "$1" in
-    claude) printf 'copilot\n' ;;
-    *) printf 'claude\n' ;;
-  esac
+# Arguments: slot id. Writes the slot's display name to stdout.
+display_name() {
+  printf '%s\n' "${SLOT_NAME[${1}]}"
+}
+
+# Arguments: slot id. Writes the other slot's id to stdout.
+other_slot() {
+  if [[ ${1} == "${SLOT_ORDER[0]}" ]]; then
+    printf '%s\n' "${SLOT_ORDER[1]}"
+  else
+    printf '%s\n' "${SLOT_ORDER[0]}"
+  fi
 }
 
 line_count() {
@@ -268,21 +441,23 @@ line_count() {
   printf '%s\n' "${count//[[:space:]]/}"
 }
 
-# Line after which material is new to this agent. 1 if the agent has not spoken.
+# Line after which material is new to this slot. 1 if the slot has not spoken.
 # Rows whose line counts are "-", written by the summary and review phases, are
-# skipped: they say nothing about how far into the record the agent has read.
+# skipped: they say nothing about how far into the record the slot has read.
 resume_line() {
-  local agent="$1" last=0
+  local slot="$1" last=0
   if [[ -f ${STATE_FILE} ]]; then
-    last="$(awk -F'\t' -v a="${agent}" \
+    last="$(awk -F'\t' -v a="${slot}" \
       '$2 == a && $4 ~ /^[0-9]+$/ { n = $4 } END { print n + 0 }' \
       "${STATE_FILE}")"
   fi
   printf '%s\n' "$((last + 1))"
 }
 
-# round, agent, line before, line after, seconds, cost, cost unit, input tokens,
-# output tokens. Unavailable quantities are recorded as "-" rather than 0.
+# round, slot id, line before, line after, seconds, cost, cost unit, input
+# tokens, output tokens. Unavailable quantities are recorded as "-" rather
+# than 0. Column 2 is the slot id, not the interface: two slots on one interface
+# must remain distinguishable here, and resume_line matches on this column.
 record_turn() {
   printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
     "$1" "$2" "$3" "$4" "${5:--}" "${6:--}" "${7:--}" "${8:--}" "${9:--}" \
@@ -294,12 +469,12 @@ record_turn() {
 # common currency is invented here. A log this cannot parse yields "-" fields
 # rather than a failed run: the usage figures are a record, not a result.
 extract_usage() {
-  local agent="$1" log="$2" out=''
+  local slot="$1" log="$2" out=''
   if ! command -v -- jq >/dev/null 2>&1 || [[ ! -s ${log} ]]; then
     printf -- '-\t-\t-\t-\n'
     return 0
   fi
-  case "${agent}" in
+  case "${SLOT_AGENT[${slot}]}" in
     claude)
       out="$(jq -rs '
         (map(select(.type == "result")) | last) // {} |
@@ -335,7 +510,7 @@ extract_usage() {
 # disk, and losing it to a version control error would be worse than an
 # uncommitted tree.
 commit_turn() {
-  local agent="$1" label="$2" rel
+  local slot="$1" label="$2" rel
   ((COMMIT == 1)) || return 0
   # Stage each path separately. A single missing pathspec aborts the whole add,
   # and the summary file does not exist until the closing turn.
@@ -348,16 +523,16 @@ commit_turn() {
   if git -C "${REPO}" diff --cached --quiet; then
     return 0
   fi
-  git -C "${REPO}" commit -q -m "$(display_name "${agent}"): ${label} (${TOPIC})" ||
+  git -C "${REPO}" commit -q -m "$(display_name "${slot}"): ${label} (${TOPIC})" ||
     err "git commit failed for ${label}"
   return 0
 }
 
 build_turn_prompt() {
-  local agent="$1" round="$2" from_line="$3"
+  local slot="$1" round="$2" from_line="$3"
   local me other
-  me="$(display_name "${agent}")"
-  other="$(display_name "$(other_agent "${agent}")")"
+  me="$(display_name "${slot}")"
+  other="$(display_name "$(other_slot "${slot}")")"
 
   cat <<EOF
 You are participating in a written discussion as "${me}". Today is ${TODAY}.
@@ -390,8 +565,8 @@ EOF
 }
 
 build_open_prompt() {
-  local agent="$1" me
-  me="$(display_name "${agent}")"
+  local slot="$1" me
+  me="$(display_name "${slot}")"
 
   cat <<EOF
 You are opening a written discussion as "${me}". Today is ${TODAY}.
@@ -415,8 +590,8 @@ EOF
 }
 
 build_summary_prompt() {
-  local agent="$1" from_line="$2" me
-  me="$(display_name "${agent}")"
+  local slot="$1" from_line="$2" me
+  me="$(display_name "${slot}")"
 
   cat <<EOF
 You are closing a written discussion as "${me}". Today is ${TODAY}.
@@ -436,8 +611,8 @@ EOF
 }
 
 build_review_prompt() {
-  local agent="$1" me
-  me="$(display_name "${agent}")"
+  local slot="$1" me
+  me="$(display_name "${slot}")"
 
   cat <<EOF
 You are reviewing a closing summary as "${me}". Today is ${TODAY}.
@@ -459,14 +634,18 @@ EOF
 # Both interfaces write the discussion through file tools, so standard output
 # carries only the machine-readable transcript. It goes to the log rather than
 # the console, and diagnostics go beside it.
-# Arguments: agent, prompt, log path
+# Arguments: slot id, prompt, log path
 # Returns: the agent's exit status
 run_agent() {
-  local agent="$1" prompt="$2" log="$3" status=0
+  local slot="$1" prompt="$2" log="$3" status=0
+  local agent model
   local -a command_line
 
+  agent="${SLOT_AGENT[${slot}]}"
+  model="${SLOT_MODEL[${slot}]}"
+
   if ((DRY_RUN == 1)); then
-    printf -- '----- DRY RUN: %s -----\n' "${agent}"
+    printf -- '----- DRY RUN: %s (%s, %s) -----\n' "${slot}" "${agent}" "${model}"
     printf '%s\n' "${prompt}"
     printf -- '---------------------------\n'
     return 0
@@ -476,7 +655,7 @@ run_agent() {
     claude)
       command_line=(
         claude -p "${prompt}"
-        --model "${CLAUDE_MODEL}"
+        --model "${model}"
         --permission-mode acceptEdits
         --add-dir "${REPO}"
         --output-format json
@@ -485,7 +664,7 @@ run_agent() {
     copilot)
       command_line=(
         copilot -p "${prompt}"
-        --model "${COPILOT_MODEL}"
+        --model "${model}"
         --allow-all-tools
         --allow-all-urls
         --no-color
@@ -495,7 +674,7 @@ run_agent() {
       )
       ;;
     *)
-      err "unknown agent: ${agent}"
+      err "unknown interface for slot ${slot}: ${agent}"
       return 65
       ;;
   esac
@@ -503,7 +682,7 @@ run_agent() {
   "${command_line[@]}" >"${log}" 2>"${log}.err" || status=$?
 
   if ((status != 0)); then
-    err "$(display_name "${agent}") exited with status ${status}. Diagnostics:"
+    err "$(display_name "${slot}") exited with status ${status}. Diagnostics:"
     tail -n 20 -- "${log}.err" >&2 || true
     return "${status}"
   fi
@@ -527,29 +706,31 @@ turn_ended_discussion() {
   return 1
 }
 
-# Runs one agent's turn and records it.
+# Runs one slot's turn and records it.
 # Returns: TURN_CONTINUE, TURN_CLOSED, or the agent's non-zero exit status.
 take_turn() {
-  local agent="$1" round="$2"
+  local slot="$1" round="$2"
   local prompt before after log reason from_line
   local started elapsed usage cost unit tin tout
 
   before="$(line_count)"
-  from_line="$(resume_line "${agent}")"
+  from_line="$(resume_line "${slot}")"
   if [[ ! -f ${DISCUSSION_FILE} ]]; then
-    prompt="$(build_open_prompt "${agent}")"
+    prompt="$(build_open_prompt "${slot}")"
   else
-    prompt="$(build_turn_prompt "${agent}" "${round}" "${from_line}")"
+    prompt="$(build_turn_prompt "${slot}" "${round}" "${from_line}")"
   fi
-  log="${LOG_DIR}/${TOPIC}-r${round}-${agent}.json"
+  # Keyed by slot rather than interface, so two slots on one interface do not
+  # write over each other's transcript.
+  log="${LOG_DIR}/${TOPIC}-r${round}-${slot}.json"
 
   printf '\n== Round %s: %s (from line %s) ==\n' \
-    "${round}" "$(display_name "${agent}")" "${from_line}"
+    "${round}" "$(display_name "${slot}")" "${from_line}"
 
   started="$(date +%s)"
   # Checked explicitly: this function is called from a context where errexit is
   # suppressed, so an agent failure would otherwise be recorded as a turn.
-  if ! run_agent "${agent}" "${prompt}" "${log}"; then
+  if ! run_agent "${slot}" "${prompt}" "${log}"; then
     return 69
   fi
 
@@ -557,13 +738,13 @@ take_turn() {
 
   elapsed=$(($(date +%s) - started))
   after="$(line_count)"
-  usage="$(extract_usage "${agent}" "${log}")"
+  usage="$(extract_usage "${slot}" "${log}")"
   IFS=$'\t' read -r cost unit tin tout <<<"${usage}"
-  record_turn "${round}" "${agent}" "${before}" "${after}" "${elapsed}" \
+  record_turn "${round}" "${slot}" "${before}" "${after}" "${elapsed}" \
     "${cost}" "${unit}" "${tin}" "${tout}"
   printf -- '-- %s lines, %ss, cost %s %s, tokens in %s out %s --\n' \
     "$((after - before))" "${elapsed}" "${cost}" "${unit}" "${tin}" "${tout}"
-  commit_turn "${agent}" "round ${round}"
+  commit_turn "${slot}" "round ${round}"
 
   if reason="$(turn_ended_discussion "${before}" "${after}")"; then
     printf '== Discussion closed: %s ==\n' "${reason}"
@@ -574,25 +755,27 @@ take_turn() {
 
 # The summary and review turns write to the summary file, so they are measured
 # but not counted against the discussion record's line counts.
-# Arguments: agent, phase name, prompt, commit label
+# Arguments: slot id, phase name, prompt, commit label
 closing_turn() {
-  local agent="$1" phase="$2" prompt="$3" label="$4"
+  local slot="$1" phase="$2" prompt="$3" label="$4"
   local log started elapsed cost unit tin tout
 
-  log="${LOG_DIR}/${TOPIC}-${phase}-${agent}.json"
+  log="${LOG_DIR}/${TOPIC}-${phase}-${slot}.json"
   started="$(date +%s)"
-  run_agent "${agent}" "${prompt}" "${log}"
+  run_agent "${slot}" "${prompt}" "${log}"
   elapsed=$(($(date +%s) - started))
-  IFS=$'\t' read -r cost unit tin tout <<<"$(extract_usage "${agent}" "${log}")"
-  record_turn "${phase}" "${agent}" - - "${elapsed}" "${cost}" "${unit}" \
+  IFS=$'\t' read -r cost unit tin tout <<<"$(extract_usage "${slot}" "${log}")"
+  record_turn "${phase}" "${slot}" - - "${elapsed}" "${cost}" "${unit}" \
     "${tin}" "${tout}"
   printf -- '-- %ss, cost %s %s, tokens in %s out %s --\n' \
     "${elapsed}" "${cost}" "${unit}" "${tin}" "${tout}"
-  commit_turn "${agent}" "${label}"
+  commit_turn "${slot}" "${label}"
 }
 
-# Per-agent totals. Costs are summed within a unit and never across units,
+# Per-slot totals. Costs are summed within a unit and never across units,
 # because United States dollars and Copilot AI units are not convertible here.
+# Two slots on one interface are reported separately: they are separate
+# participants even when the same binary and model served both.
 usage_report() {
   [[ -s ${STATE_FILE} ]] || return 0
   printf '\nUsage by participant:\n'
@@ -607,7 +790,7 @@ usage_report() {
     }
     END {
       for (a in turns)
-        printf "  %-8s %2d turns  %5ds  %.4f %s  tokens in %s out %s\n",
+        printf "  %-12s %2d turns  %5ds  %.4f %s  tokens in %s out %s\n",
           a, turns[a], secs[a], cost[a],
           (unit[a] == "" ? "-" : unit[a]),
           (tin[a] ? tin[a] : "-"), (tout[a] ? tout[a] : "-")
@@ -615,10 +798,10 @@ usage_report() {
 }
 
 # A discussion written before this script existed has no recorded turns. Seed
-# both agents near the end of the record so the first orchestrated turn does not
+# both slots near the end of the record so the first orchestrated turn does not
 # read a large file from line 1.
 seed_resume_point() {
-  local total seed
+  local total seed slot
   [[ ! -f ${STATE_FILE} && -f ${DISCUSSION_FILE} ]] || return 0
   ((TAIL > 0)) || return 0
 
@@ -626,22 +809,18 @@ seed_resume_point() {
   seed=$((total - TAIL))
   ((seed > 0)) || return 0
 
-  record_turn 0 claude "${seed}" "${seed}" 0
-  record_turn 0 copilot "${seed}" "${seed}" 0
+  for slot in "${SLOT_ORDER[@]}"; do
+    record_turn 0 "${slot}" "${seed}" "${seed}" 0
+  done
   printf 'Seeded resume point at line %s of %s (--tail %s).\n' \
     "$((seed + 1))" "${total}" "${TAIL}"
 }
 
-run_rounds() {
-  local loop_rounds round agent status closed=0
-  local commits='enabled'
-
-  # A dry run prints one round of prompts. The budget stated inside them stays
-  # ROUNDS, so the prompts match what a real run would say.
-  loop_rounds="${ROUNDS}"
-  if ((DRY_RUN == 1)); then
-    loop_rounds=1
-  fi
+# Names each slot as configured. A run is not reproducible from the record
+# alone, so the interface and model behind each participant are printed where
+# the operator can see them next to the turns they produced.
+print_plan() {
+  local slot commits='enabled'
 
   ((COMMIT == 1)) || commits='disabled'
   printf 'Topic:      %s\n' "${TOPIC}"
@@ -651,11 +830,28 @@ run_rounds() {
   printf 'Rounds:     %s\n' "${ROUNDS}"
   printf 'Closer:     %s\n' "$(display_name "${CLOSER}")"
   printf 'Commits:    %s\n' "${commits}"
+  for slot in "${SLOT_ORDER[@]}"; do
+    printf 'Slot %-7s %s via %s (%s)\n' "${slot}" \
+      "${SLOT_NAME[${slot}]}" "${SLOT_AGENT[${slot}]}" "${SLOT_MODEL[${slot}]}"
+  done
+}
+
+run_rounds() {
+  local loop_rounds round slot status closed=0
+
+  # A dry run prints one round of prompts. The budget stated inside them stays
+  # ROUNDS, so the prompts match what a real run would say.
+  loop_rounds="${ROUNDS}"
+  if ((DRY_RUN == 1)); then
+    loop_rounds=1
+  fi
+
+  print_plan
 
   for ((round = 1; round <= loop_rounds; round++)); do
-    for agent in "${FIRST}" "${SECOND}"; do
+    for slot in "${FIRST}" "${SECOND}"; do
       status=0
-      take_turn "${agent}" "${round}" || status=$?
+      take_turn "${slot}" "${round}" || status=$?
       case "${status}" in
         "${TURN_CONTINUE}") ;;
         "${TURN_CLOSED}")
@@ -665,7 +861,7 @@ run_rounds() {
         # run_agent has already printed the agent's diagnostics. Exiting here
         # rather than returning the status keeps the ERR trap from reporting a
         # failure that is already on stderr.
-        *) die "${status}" "$(display_name "${agent}") failed in round ${round}" ;;
+        *) die "${status}" "$(display_name "${slot}") failed in round ${round}" ;;
       esac
     done
   done
@@ -677,7 +873,7 @@ run_rounds() {
 run_closing_phase() {
   local reviewer
 
-  reviewer="$(other_agent "${CLOSER}")"
+  reviewer="$(other_slot "${CLOSER}")"
 
   printf '\n== Summary: %s ==\n' "$(display_name "${CLOSER}")"
   closing_turn "${CLOSER}" summary \

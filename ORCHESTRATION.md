@@ -202,6 +202,12 @@ After each turn the script appends one tab-separated row to `<dir>/.state/<topic
 by that agent resumes from its recorded line count, so neither participant re-reads material it has
 already answered.
 
+The advisory turn is the exception: it reads the record from line 1. Every other turn is answering
+the turn before it, and a line offset is the right scope for that. The advisory is not answering
+anything. Its corrections, its rejected options, and its account of where the challenger objected and
+was answered are spread across the discussion, so an analyst resuming from its own last turn would
+write them from the final exchange alone.
+
 | Field | Content |
 |-------|---------|
 | 1 | Round number, or `advice` or `dissent` for a closing turn. Round `0` marks a seeded resume point. |
@@ -285,8 +291,9 @@ What the existing measurements in `meta/.state/` show:
   resubmitting the accumulated context. This is a deliberate trade: an unresearched advisory is
   cheaper and worth less.
 
-Start with `--rounds 3` on a new subject and extend afterwards. The state file makes a later run
-continue where the previous one stopped.
+`--rounds` defaults to 3, which is eight invocations with the closing phase, and is the shortest run
+that yields a recommendation, an attack, and a revision. Extend a discussion that is still moving
+rather than starting long. The state file makes a later run continue where the previous one stopped.
 
 The recorded figures establish what a run cost. They do not establish what it was worth. Nothing in
 the state file measures whether the advice was taken, and a run that produces agreement by

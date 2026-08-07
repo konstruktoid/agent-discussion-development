@@ -138,8 +138,9 @@ on either interface, and both can run on the same one. Pin the models: `COPILOT_
 `auto`, which lets a router change the model between turns. `ORCHESTRATION.md` covers slots, roles,
 and the rest of the options.
 
-Start at `--rounds 3`. Extend afterwards if the recommendation is still moving; the state file makes
-a later run continue where the previous one stopped.
+`--rounds` defaults to 3: a recommendation, an attack, and a revision. Extend afterwards if the
+recommendation is still moving; the state file makes a later run continue where the previous one
+stopped.
 
 ## Turns and Closure
 

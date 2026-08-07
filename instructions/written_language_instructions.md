@@ -110,6 +110,28 @@ Every sentence must contribute meaningful information.
   paragraphs with *Moreover*, *Furthermore*, *Additionally*, or *Notably*. Vary transitions, or
   omit them when the logical connection is already clear from the content.
 
+## Citations and Dates
+
+A claim about the world names what it rests on, in the sentence that makes it, not in a footnote.
+The reader must be able to check it without searching for what was meant.
+
+| Source | Write it as |
+|--------|-------------|
+| A file in the repository | The path, and the line number where the point is specific to one: `orchestrate.sh:214`. |
+| A command | The command and the relevant part of its output, not a description of what it showed. |
+| A document or page | The title and the URL, with the publication date. |
+| A measurement | The figure, its unit, and where it was recorded. |
+
+Every claim about the future carries the date of the source it rests on. "Recently", "currently",
+and "the latest" fix nothing: a reader six months from now cannot tell whether the claim was made
+before or after the thing that would have changed it. Write the date.
+
+Where no source exists, say so in the sentence rather than omitting the question. An unsourced claim
+that admits it is useful. An unsourced claim written in the register of a sourced one is not.
+
+Give numbers rather than adjectives. "Cost rose by a factor of 2.7, from 1.63 to 4.41" is checkable;
+"cost rose substantially" is not.
+
 ## Formatting
 
 - Use descriptive headings.
@@ -147,6 +169,10 @@ Before producing the final output, verify that:
 - No inflated generated-text markers (*delve*, *leverage*, *utilize*, *underscore*, *robust*,
   *seamless*, and similar) or formulaic transitions (*Moreover*, *Furthermore*) repeated across
   paragraphs.
+- Every claim about the world names its source in the sentence that makes it.
+- Every claim about the future carries the date of the source it rests on, and no claim relies on
+  *recently*, *currently*, or *the latest* to fix a point in time.
+- Figures appear as numbers with units rather than as adjectives.
 - Every sentence adds meaningful information.
 - Redundant words and repeated ideas have been removed.
 - Grammar and punctuation are correct.

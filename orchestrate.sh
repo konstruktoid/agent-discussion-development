@@ -53,7 +53,11 @@ OPENED=0
 TOPIC=''
 SUBJECT=''
 DISCUSSION_DIR='discussions'
-ROUNDS=6
+# Three rounds is eight invocations with the closing phase. It is enough for a
+# recommendation, an attack, and a revision, which is the shortest run that
+# produces advice rather than an opening position. Extend a discussion that is
+# still moving; the state file resumes it where it stopped.
+ROUNDS=3
 FIRST=''
 SECOND=''
 COMMIT=1
@@ -116,7 +120,10 @@ Options:
                         discussions about this repository itself, so they stay
                         out of the advisory corpus.
   --rounds <n>          Maximum rounds. One round is one turn per participant.
-                        Default 6. Start at 3 on a new subject.
+                        Default 3, which is the shortest run that produces a
+                        recommendation, an attack, and a revision. Extend a
+                        discussion that is still moving rather than starting
+                        long.
   --first <slot>        Slot that opens. Default: the analyst, which is the
                         intended order, since the challenger needs a
                         recommendation to attack.
@@ -720,8 +727,14 @@ questions you want the other participant to answer first.
 EOF
 }
 
+# The only turn that reads the whole record. Every other turn resumes from a line
+# offset, because it is answering the turn before it. The advisory is not
+# answering anything: its corrections, its rejected options, and its account of
+# the dissent each span the discussion, and an analyst resuming from its own last
+# turn would write them from the final exchange alone. The record is not the cost
+# driver here, so reading all of it is cheap. See ORCHESTRATION.md, "Cost".
 build_advice_prompt() {
-  local slot="$1" from_line="$2" me other
+  local slot="$1" me other
   me="$(display_name "${slot}")"
   other="$(display_name "$(other_slot "${slot}")")"
 
@@ -759,8 +772,10 @@ Rules that decide whether it is usable:
 
 Attribute every position to the participant that held it.
 
-Read ${REL_DISCUSSION} from line ${from_line} to the end. Read earlier lines only
-where a conclusion depends on them.
+WHAT TO READ. Read ${REL_DISCUSSION} in full, from line 1. This is the only turn
+that does. The corrections, the options that were rejected, and the record of
+where "${other}" objected and was answered are spread across the whole
+discussion, and an advisory written from the last exchange alone will miss them.
 
 Apply instructions/written_language_instructions.md.
 EOF
@@ -1048,8 +1063,7 @@ run_rounds() {
 run_closing_phase() {
   printf '\n== Advisory: %s ==\n' "$(display_name "${ANALYST}")"
   closing_turn "${ANALYST}" advice \
-    "$(build_advice_prompt "${ANALYST}" "$(resume_line "${ANALYST}")")" \
-    'advisory'
+    "$(build_advice_prompt "${ANALYST}")" 'advisory'
 
   printf '\n== Dissent: %s ==\n' "$(display_name "${CHALLENGER}")"
   closing_turn "${CHALLENGER}" dissent \

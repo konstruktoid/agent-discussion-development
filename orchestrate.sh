@@ -1,13 +1,17 @@
 #!/usr/bin/env bash
 #
-# Turn-taking orchestrator for file-based agent discussions.
+# Turn-taking orchestrator for file-based agent discussions that end in advice.
 #
-# Invokes two participants alternately against one Markdown discussion record.
+# Invokes two participants alternately against one Markdown discussion record,
+# then has the analyst write an advisory and the challenger file its dissent.
 # Exactly one participant runs at a time, so concurrent writes cannot occur.
 #
-# A participant is a slot: an identity in the record, independent of the
-# interface that speaks for it and the model behind that interface. Two slots
-# may share an interface, which is what lets one model argue against itself.
+# A participant is a slot with four independent values: an identity in the
+# record, a role that says what its turns must contain, an interface that speaks
+# for it, and a model behind that interface. Two slots may share an interface,
+# which is what lets one model argue against itself. The roles are not
+# symmetric: the analyst owns the recommendation and writes the advisory, the
+# challenger attacks it and writes the dissent.
 # See ORCHESTRATION.md for design notes and limits.
 
 set -Eeuo pipefail
@@ -39,16 +43,19 @@ STATE_DIR=''
 LOG_DIR=''
 DISCUSSION_FILE=''
 REL_DISCUSSION=''
-REL_SUMMARY=''
+REL_ADVICE=''
 STATE_FILE=''
 TODAY=''
+ANALYST=''
+CHALLENGER=''
+OPENED=0
 
 TOPIC=''
 SUBJECT=''
+DISCUSSION_DIR='discussions'
 ROUNDS=6
 FIRST=''
 SECOND=''
-CLOSER=''
 COMMIT=1
 DRY_RUN=0
 TAIL=300
@@ -56,12 +63,21 @@ CLAUDE_MODEL="${CLAUDE_MODEL:-opus}"
 COPILOT_MODEL="${COPILOT_MODEL:-auto}"
 
 # The participant slots, in the order they were declared. SLOT_ORDER holds the
-# ids; the three maps hold each slot's interface, model, and display name.
+# ids; the four maps hold each slot's role, interface, model, and display name.
 # Keyed by slot id, which is validated against SLOT_ID_PATTERN before use.
 declare -a SLOT_ORDER=()
+declare -A SLOT_ROLE=()
 declare -A SLOT_AGENT=()
 declare -A SLOT_MODEL=()
 declare -A SLOT_NAME=()
+
+# The rules each role reads before its first turn. The paths are fixed rather
+# than configurable: a role is a contract with the advisory template, not a
+# free-form persona, so a run cannot substitute its own.
+declare -A ROLE_RULES=(
+  [analyst]='roles/analyst.md'
+  [challenger]='roles/challenger.md'
+)
 
 err() {
   printf '%s: %s\n' "${PROGNAME}" "$*" >&2
@@ -82,19 +98,28 @@ trap 'err "failed at line ${LINENO}: ${BASH_COMMAND}"' ERR
 # the reader sees the values this invocation would use rather than a fixed word.
 usage() {
   cat <<EOF
-Usage: ./orchestrate.sh --topic <slug> [options]
+Usage: ./orchestrate.sh --topic <slug> --subject <question> [options]
+
+Asks a topic and produces advice. Two participants argue it out in
+<dir>/<slug>.md, then the analyst writes <dir>/<slug>-ADVICE.md and the
+challenger appends its dissent.
 
 Required:
-  --topic <slug>        Discussion file slug. Uses discussions/<slug>.md.
+  --topic <slug>        Discussion file slug. Uses ${DISCUSSION_DIR}/<slug>.md.
 
 Options:
-  --subject <text>      Subject statement for a new discussion. Required when
-                        the discussion file does not yet exist.
+  --subject <text>      The question to answer. Required when the discussion
+                        file does not yet exist. State it as the thing you want
+                        advice about, not as a title.
+  --dir <name>          Directory holding the record, the advisory, and the run
+                        state. Default ${DISCUSSION_DIR}. Use "meta" for
+                        discussions about this repository itself, so they stay
+                        out of the advisory corpus.
   --rounds <n>          Maximum rounds. One round is one turn per participant.
-                        Default 6.
-  --first <slot>        Slot that opens. Default: the first slot declared.
-  --closer <slot>       Slot that writes the summary. Default: the slot that
-                        did not open.
+                        Default 6. Start at 3 on a new subject.
+  --first <slot>        Slot that opens. Default: the analyst, which is the
+                        intended order, since the challenger needs a
+                        recommendation to attack.
   --tail <n>            When resuming a discussion that has no recorded turns,
                         start both participants this many lines from the end
                         instead of at line 1. Default 300. Use 0 to read from
@@ -107,9 +132,14 @@ Options:
 Participant slots:
   --slot <id>           Declare a participant. Give it exactly twice, or omit
                         it entirely for the default pair. The id identifies the
-                        slot in the state file, the log filenames, --first, and
-                        --closer. The three options below modify the most
-                        recently declared slot.
+                        slot in the state file, the log filenames, and --first.
+                        The four options below modify the most recently
+                        declared slot.
+  --role <role>         analyst or challenger. Exactly one of each is required.
+                        The analyst owns the recommendation and writes the
+                        advisory; the challenger attacks it and writes the
+                        dissent. Default: analyst for the first slot declared,
+                        challenger for the second.
   --agent <interface>   Interface that speaks for the slot: claude or copilot.
                         Default: the slot id, when it is claude or copilot.
   --model <model>       Model for that interface. Default: CLAUDE_MODEL or
@@ -118,29 +148,30 @@ Participant slots:
                         commit messages. Default: the interface's usual name
                         when the slot id names an interface, otherwise the id.
 
-  A slot's identity, its interface, and its model are independent, so one
-  interface may occupy both slots. Two slots sharing an interface must still
+  A slot's identity, its role, its interface, and its model are independent, so
+  one interface may occupy both slots. Two slots sharing an interface must still
   differ in id and in display name, or their turns are indistinguishable in the
   record and in the state file.
 
   Default pair, used when --slot is absent:
-    --slot copilot --agent copilot --model ${COPILOT_MODEL} --name Copilot
-    --slot claude  --agent claude  --model ${CLAUDE_MODEL} --name "Claude Code"
+    --slot claude  --agent claude  --model ${CLAUDE_MODEL} --name "Claude Code" --role analyst
+    --slot copilot --agent copilot --model ${COPILOT_MODEL} --name Copilot --role challenger
 
   One model in both slots:
-    --slot claude-a --agent claude --name "Claude A" \\
-    --slot claude-b --agent claude --name "Claude B"
+    --slot claude-a --agent claude --name "Claude A" --role analyst \\
+    --slot claude-b --agent claude --name "Claude B" --role challenger
 
 Environment:
   CLAUDE_MODEL          Default model for slots on the claude interface.
                         Currently ${CLAUDE_MODEL}.
   COPILOT_MODEL         Default model for slots on the copilot interface.
-                        Currently ${COPILOT_MODEL}.
+                        Currently ${COPILOT_MODEL}. Pin it: "auto" lets a
+                        router change the model between turns.
 
 Termination:
   The run stops at the round cap, when a participant appends a [CLOSE] line, or
-  when a participant appends nothing. A summary phase then runs unless the run
-  was stopped by a signal.
+  when a participant appends nothing. The advisory phase then runs unless the
+  run was stopped by a signal.
 
 Exit status:
   0 success, 64 usage error, 65 invalid input, 69 discussion record missing,
@@ -168,6 +199,7 @@ declare_slot() {
 
   SLOT_ORDER+=("${id}")
   # Empty means "not given". apply_slot_defaults fills each one in.
+  SLOT_ROLE["${id}"]=''
   SLOT_AGENT["${id}"]=''
   SLOT_MODEL["${id}"]=''
   SLOT_NAME["${id}"]=''
@@ -176,14 +208,28 @@ declare_slot() {
 # Supplies the default pair when no slot was declared, then fills in the fields
 # each declared slot left unset. A slot whose id is not an interface name must
 # state its interface: guessing one would silently run the wrong binary.
-# Globals: reads SLOT_ORDER, writes SLOT_AGENT, SLOT_MODEL, SLOT_NAME
+#
+# The role default follows declaration order rather than the slot id, because a
+# role is a job in the discussion and has nothing to do with which binary runs.
+# Globals: reads SLOT_ORDER, writes SLOT_ROLE, SLOT_AGENT, SLOT_MODEL, SLOT_NAME
 apply_slot_defaults() {
-  local id
+  local id index
 
   if ((${#SLOT_ORDER[@]} == 0)); then
-    declare_slot copilot
     declare_slot claude
+    declare_slot copilot
   fi
+
+  for index in "${!SLOT_ORDER[@]}"; do
+    id="${SLOT_ORDER[${index}]}"
+    if [[ -z ${SLOT_ROLE[${id}]} ]]; then
+      if ((index == 0)); then
+        SLOT_ROLE["${id}"]='analyst'
+      else
+        SLOT_ROLE["${id}"]='challenger'
+      fi
+    fi
+  done
 
   for id in "${SLOT_ORDER[@]}"; do
     if [[ -z ${SLOT_AGENT[${id}]} ]]; then
@@ -229,6 +275,12 @@ parse_args() {
         slot="$2"
         shift 2
         ;;
+      --role)
+        require_value "$1" $#
+        [[ -n ${slot} ]] || die 64 '--role must follow a --slot'
+        SLOT_ROLE["${slot}"]="$2"
+        shift 2
+        ;;
       --agent)
         require_value "$1" $#
         [[ -n ${slot} ]] || die 64 '--agent must follow a --slot'
@@ -252,6 +304,11 @@ parse_args() {
         SUBJECT="$2"
         shift 2
         ;;
+      --dir)
+        require_value "$1" $#
+        DISCUSSION_DIR="$2"
+        shift 2
+        ;;
       --rounds)
         require_value "$1" $#
         ROUNDS="$2"
@@ -260,11 +317,6 @@ parse_args() {
       --first)
         require_value "$1" $#
         FIRST="$2"
-        shift 2
-        ;;
-      --closer)
-        require_value "$1" $#
-        CLOSER="$2"
         shift 2
         ;;
       --tail)
@@ -302,6 +354,12 @@ validate_config() {
     die 65 "invalid --topic: ${TOPIC}"
   [[ ${TOPIC} != *..* ]] || die 65 "invalid --topic: ${TOPIC}"
 
+  # --dir joins into a path exactly as --topic does, so it is held to the same
+  # rules. A traversal here would place the record outside the repository.
+  [[ ${DISCUSSION_DIR} =~ ${TOPIC_PATTERN} ]] ||
+    die 65 "invalid --dir: ${DISCUSSION_DIR}"
+  [[ ${DISCUSSION_DIR} != *..* ]] || die 65 "invalid --dir: ${DISCUSSION_DIR}"
+
   [[ ${ROUNDS} =~ ${COUNT_PATTERN} ]] || die 65 "--rounds is not a number: ${ROUNDS}"
   ((ROUNDS >= 1)) || die 65 '--rounds must be at least 1'
   [[ ${TAIL} =~ ${COUNT_PATTERN} ]] || die 65 "--tail is not a number: ${TAIL}"
@@ -309,20 +367,19 @@ validate_config() {
   apply_slot_defaults
   validate_slots
 
-  # Ordering is by declaration unless --first names the other slot.
-  FIRST="${FIRST:-${SLOT_ORDER[0]}}"
+  # Ordering is by declaration unless --first names the other slot. The analyst
+  # opening is the intended order: the challenger has nothing to attack until a
+  # recommendation exists.
+  FIRST="${FIRST:-${ANALYST}}"
   slot_exists "${FIRST}" || die 65 "--first is not a declared slot: ${FIRST}"
   SECOND="$(other_slot "${FIRST}")"
-
-  [[ -n ${CLOSER} ]] || CLOSER="${SECOND}"
-  slot_exists "${CLOSER}" || die 65 "--closer is not a declared slot: ${CLOSER}"
 }
 
 # Checks every slot field that reaches a filename, an argument vector, a prompt,
 # or a commit message. Two slots may share an interface and a model, but not an
-# id or a display name: the record and the state file identify a turn by those
-# two alone, so a collision makes the participants indistinguishable.
-# Globals: reads SLOT_ORDER, SLOT_AGENT, SLOT_MODEL, SLOT_NAME
+# id, a display name, or a role: the record and the state file identify a turn by
+# the first two, and the third decides who writes the advisory.
+# Globals: reads SLOT_ORDER and the slot maps, writes ANALYST and CHALLENGER
 validate_slots() {
   local id
 
@@ -330,6 +387,11 @@ validate_slots() {
     die 65 "exactly two slots are required, ${#SLOT_ORDER[@]} declared"
 
   for id in "${SLOT_ORDER[@]}"; do
+    case "${SLOT_ROLE[${id}]}" in
+      analyst) ANALYST="${id}" ;;
+      challenger) CHALLENGER="${id}" ;;
+      *) die 65 "--role for slot ${id} must be analyst or challenger" ;;
+    esac
     case "${SLOT_AGENT[${id}]}" in
       claude | copilot) ;;
       *) die 65 "--agent for slot ${id} must be claude or copilot" ;;
@@ -341,6 +403,11 @@ validate_slots() {
     [[ ${SLOT_NAME[${id}]} =~ ${NAME_PATTERN} ]] ||
       die 65 "invalid --name for slot ${id}: empty, over 64 characters, or holding a control character"
   done
+
+  # Two analysts produce two recommendations that nobody tested; two challengers
+  # produce objections to nothing. Either way there is no advisory to write.
+  [[ -n ${ANALYST} && -n ${CHALLENGER} ]] ||
+    die 65 "one slot must be --role analyst and the other --role challenger"
 
   [[ ${SLOT_NAME[${SLOT_ORDER[0]}]} != "${SLOT_NAME[${SLOT_ORDER[1]}]}" ]] ||
     die 65 "both slots use the display name: ${SLOT_NAME[${SLOT_ORDER[0]}]}"
@@ -382,16 +449,16 @@ prepare_paths() {
   REPO="${script_dir}"
   readonly REPO
 
-  DISCUSSIONS="${REPO}/discussions"
+  DISCUSSIONS="${REPO}/${DISCUSSION_DIR}"
   STATE_DIR="${DISCUSSIONS}/.state"
   LOG_DIR="${DISCUSSIONS}/.logs"
   DISCUSSION_FILE="${DISCUSSIONS}/${TOPIC}.md"
-  REL_DISCUSSION="discussions/${TOPIC}.md"
-  REL_SUMMARY="discussions/${TOPIC}-SUMMARY.md"
+  REL_DISCUSSION="${DISCUSSION_DIR}/${TOPIC}.md"
+  REL_ADVICE="${DISCUSSION_DIR}/${TOPIC}-ADVICE.md"
   STATE_FILE="${STATE_DIR}/${TOPIC}.tsv"
   TODAY="$(date +%Y-%m-%d)"
   readonly DISCUSSIONS STATE_DIR LOG_DIR DISCUSSION_FILE
-  readonly REL_DISCUSSION REL_SUMMARY STATE_FILE TODAY
+  readonly REL_DISCUSSION REL_ADVICE STATE_FILE TODAY
 
   mkdir -p -- "${DISCUSSIONS}" "${STATE_DIR}"
   # The logs hold whole agent transcripts, so they are created readable by their
@@ -422,6 +489,11 @@ display_name() {
   printf '%s\n' "${SLOT_NAME[${1}]}"
 }
 
+# Arguments: slot id. Writes the path of the slot's role rules to stdout.
+role_rules() {
+  printf '%s\n' "${ROLE_RULES[${SLOT_ROLE[${1}]}]}"
+}
+
 # Arguments: slot id. Writes the other slot's id to stdout.
 other_slot() {
   if [[ ${1} == "${SLOT_ORDER[0]}" ]]; then
@@ -442,7 +514,7 @@ line_count() {
 }
 
 # Line after which material is new to this slot. 1 if the slot has not spoken.
-# Rows whose line counts are "-", written by the summary and review phases, are
+# Rows whose line counts are "-", written by the advice and dissent phases, are
 # skipped: they say nothing about how far into the record the slot has read.
 resume_line() {
   local slot="$1" last=0
@@ -505,7 +577,7 @@ extract_usage() {
   fi
 }
 
-# Commits the discussion record and, once it exists, the summary. A commit that
+# Commits the discussion record and, once it exists, the advisory. A commit that
 # fails is reported but does not stop the run: the agents' work is already on
 # disk, and losing it to a version control error would be worse than an
 # uncommitted tree.
@@ -513,8 +585,8 @@ commit_turn() {
   local slot="$1" label="$2" rel
   ((COMMIT == 1)) || return 0
   # Stage each path separately. A single missing pathspec aborts the whole add,
-  # and the summary file does not exist until the closing turn.
-  for rel in "${REL_DISCUSSION}" "${REL_SUMMARY}"; do
+  # and the advisory does not exist until the closing turn.
+  for rel in "${REL_DISCUSSION}" "${REL_ADVICE}"; do
     if [[ -f ${REPO}/${rel} ]]; then
       git -C "${REPO}" add -- "${rel}" || err "git add failed for ${rel}"
     fi
@@ -528,19 +600,52 @@ commit_turn() {
   return 0
 }
 
+# The paragraph every prompt carries. Research is permitted and expected: a
+# discussion confined to its own text cannot say anything about the topic, and
+# the topic is the point of the run.
+research_clause() {
+  cat <<'EOF'
+RESEARCH. Investigate the topic outside the record. Search the web, read
+documentation, inspect files, run commands. The record is the authority for what
+a participant has claimed, not for what is true. Every claim about the world
+carries a source, and every claim about the future carries the date of that
+source. A claim with no source is tagged [Unsourced] and can be overturned by a
+sourced one without further argument.
+EOF
+}
+
 build_turn_prompt() {
   local slot="$1" round="$2" from_line="$3"
-  local me other
+  local me other role rules closing
   me="$(display_name "${slot}")"
   other="$(display_name "$(other_slot "${slot}")")"
+  role="${SLOT_ROLE[${slot}]}"
+  rules="$(role_rules "${slot}")"
+
+  if ((round == ROUNDS)); then
+    closing="LAST TURN. The budget ends with this turn, so no closure line is
+needed. Do not spend it on a status report. State the recommendation as it now
+stands, the dissent against it, and the questions that remain open. The advisory
+is written from this turn."
+  else
+    closing="If a closure condition in DISCUSSION-PROMPT.md holds, append exactly
+one line and nothing else: [${me}, ${TODAY}] [CLOSE] followed by the condition that
+ended the discussion. Convergence is the intended ending: a recommendation is on
+the record, and the challenger has either accepted it or filed its dissent."
+  fi
 
   cat <<EOF
-You are participating in a written discussion as "${me}". Today is ${TODAY}.
+You are participating in a written discussion as "${me}". Your role is ${role}.
+Today is ${TODAY}.
 
 Discussion record: ${REL_DISCUSSION}
-Rules: DISCUSSION-PROMPT.md, sections "Turn Taking", "Closure", and "Response
-Rules". Writing standards: instructions/written_language_instructions.md. Both
-apply to everything you write.
+Your role rules: ${rules}. Read them.
+Shared rules: DISCUSSION-PROMPT.md, sections "Turn Taking", "Evidence and
+Research", "Confidence and Sourcing", "Closure", and "Response Rules".
+Writing standards: instructions/written_language_instructions.md.
+
+The discussion exists to produce advice the reader can act on. The record is the
+method; ${REL_ADVICE} is the product.
 
 TURN BUDGET. This is turn ${round} of at most ${ROUNDS} per participant. The other
 participant is "${other}". An orchestrator invokes each participant in sequence, so
@@ -551,80 +656,142 @@ ${REL_DISCUSSION}. Read from that line to the end of the file. Read earlier line
 only when a specific point you are answering depends on them. Do not read the
 whole file.
 
+$(research_clause)
+
 WHAT TO WRITE. Append your turn to the end of ${REL_DISCUSSION}. Write to no other
-file in this turn. In particular do not write to ${REL_SUMMARY}; a separate closing
-turn produces the summary.
+file in this turn. In particular do not write to ${REL_ADVICE}; a separate closing
+turn produces the advisory.
 
 Every paragraph you append starts with [${me}, ${TODAY}] followed by a confidence tag
-of [Certain], [Likely], or [Guessing].
+of [Certain], [Likely], [Guessing], or [Unsourced].
 
-If a closure condition in DISCUSSION-PROMPT.md holds, append exactly one line and
-nothing else: [${me}, ${TODAY}] [CLOSE] followed by the condition that ended the
-discussion.
+${closing}
 EOF
 }
 
 build_open_prompt() {
-  local slot="$1" me
+  local slot="$1" me role rules opening
   me="$(display_name "${slot}")"
+  role="${SLOT_ROLE[${slot}]}"
+  rules="$(role_rules "${slot}")"
+
+  # The opening turn differs by role. The analyst puts a recommendation on the
+  # record; the challenger, when it opens, states what a recommendation would
+  # have to establish before it could be believed.
+  if [[ ${role} == analyst ]]; then
+    opening="Write the opening turn described in the \"Opening Turn\" section of
+${rules}: a provisional recommendation, the options you rejected and why, the
+assumptions the recommendation makes about the reader's situation, the forward
+view in the Now, Near, and Speculative bands with dated sources, and what you
+could not establish. Research the subject before you write it."
+  else
+    opening="Write an opening turn that sets the bar the recommendation must
+clear: the assumptions any answer to this subject will have to make explicit, the
+evidence you would require before believing one, and the ways advice on this
+subject usually fails. Research the subject before you write it. You are not
+writing the recommendation; the analyst does that in the next turn."
+  fi
 
   cat <<EOF
-You are opening a written discussion as "${me}". Today is ${TODAY}.
+You are opening a written discussion as "${me}". Your role is ${role}. Today is
+${TODAY}.
 
 Subject: ${SUBJECT}
 
-Create ${REL_DISCUSSION}. Follow DISCUSSION-PROMPT.md for file handling, turn
-taking, and response rules, and instructions/written_language_instructions.md for
-writing standards.
+Create ${REL_DISCUSSION}. Your role rules are in ${rules}; read them. Follow
+DISCUSSION-PROMPT.md for file handling, turn taking, evidence, and response
+rules, and instructions/written_language_instructions.md for writing standards.
 
-Write your name, model, and the subject on the first line of the file. Then write
-an opening contribution: your position on the subject and the questions you want
-the other participant to answer.
+The discussion exists to produce advice the reader can act on, written at the end
+to ${REL_ADVICE}. Everything you write here serves that.
+
+Write your name, model, and the subject on the first line of the file.
+
+${opening}
 
 TURN BUDGET. The discussion runs for at most ${ROUNDS} turns per participant. This
 is the opening turn. An orchestrator invokes each participant in sequence.
 
+$(research_clause)
+
 Write to ${REL_DISCUSSION} only. Every paragraph starts with [${me}, ${TODAY}] and a
-confidence tag of [Certain], [Likely], or [Guessing].
+confidence tag of [Certain], [Likely], [Guessing], or [Unsourced]. End with the
+questions you want the other participant to answer first.
 EOF
 }
 
-build_summary_prompt() {
-  local slot="$1" from_line="$2" me
+build_advice_prompt() {
+  local slot="$1" from_line="$2" me other
   me="$(display_name "${slot}")"
+  other="$(display_name "$(other_slot "${slot}")")"
 
   cat <<EOF
-You are closing a written discussion as "${me}". Today is ${TODAY}.
+You are writing the advisory as "${me}". Today is ${TODAY}.
 
-The discussion in ${REL_DISCUSSION} has ended. You are the participant designated to
-write the summary, as the "Summary" section of DISCUSSION-PROMPT.md specifies.
-Write it to ${REL_SUMMARY}. The other participant appends a review section
-afterwards and does not write a competing summary.
+The discussion in ${REL_DISCUSSION} has ended. You held the analyst role, so you
+write the advisory, as "The Advisory" section of DISCUSSION-PROMPT.md and the
+"The Advisory" section of ${ROLE_RULES[analyst]} specify. Write it to
+${REL_ADVICE}, following the structure in templates/ADVICE.md. Keep the section
+headings and their order.
+
+This file is the product of the run. It is not a transcript and not a summary of
+the argument. A reader who never opens ${REL_DISCUSSION} must be able to act on
+it: what to do, in what order, what it costs, what it assumes, what is coming,
+and what would make it wrong.
+
+Rules that decide whether it is usable:
+
+- Lead with one recommendation, not a survey of options. Name the weakest claim
+  it rests on immediately afterwards.
+- Every action carries a first concrete step, a rough effort, and its
+  preconditions. An action nobody can begin on Monday does not belong in the
+  list.
+- Nothing enters the advisory that the discussion refuted. A claim "${other}"
+  overturned goes in "Corrections During the Discussion", not back into the
+  recommendation.
+- Every forward-looking claim sits in the Now, Near, or Speculative band, with a
+  dated source or the [Unsourced] tag. Each speculative entry names the tripwire
+  that would tell the reader it is happening.
+- Leave the "Dissent" heading in place with no content beneath it. "${other}"
+  writes that section in the next turn.
+- Report where "${other}" disagreed, and where it objected and was answered.
+  Both belong to the reader.
 
 Attribute every position to the participant that held it.
 
-Read ${REL_DISCUSSION} from line ${from_line} to the end. Read earlier lines only where
-a conclusion depends on them.
+Read ${REL_DISCUSSION} from line ${from_line} to the end. Read earlier lines only
+where a conclusion depends on them.
 
 Apply instructions/written_language_instructions.md.
 EOF
 }
 
-build_review_prompt() {
+build_dissent_prompt() {
   local slot="$1" me
   me="$(display_name "${slot}")"
 
   cat <<EOF
-You are reviewing a closing summary as "${me}". Today is ${TODAY}.
+You are filing the dissent as "${me}". Today is ${TODAY}.
 
-The other participant wrote the closing summary in ${REL_SUMMARY}. Read it, and read
-the parts of ${REL_DISCUSSION} needed to check it.
+The analyst wrote the advisory in ${REL_ADVICE}. Read it, and read the parts of
+${REL_DISCUSSION} needed to check it.
 
-Append one section to the end of ${REL_SUMMARY} titled "Review by ${me}", as the
-"Summary" section of DISCUSSION-PROMPT.md specifies. State any position of yours
-the summary misattributes, omits, or overstates. If the summary is accurate, say
-so in one line and add nothing further. Do not rewrite the summary and do not
-alter any existing line.
+Append one section to the end of ${REL_ADVICE} titled "Dissent by ${me}", as the
+"Closing" section of ${ROLE_RULES[challenger]} specifies. It states:
+
+- Every recommendation or action you do not accept, with the reason in one
+  sentence each.
+- Any position of yours the advisory misattributes, omits, or overstates.
+- Any claim in the advisory that is stronger than its evidence supports.
+
+If you accept the advisory in full, say so in one line and add nothing further.
+Do not rewrite the advisory and do not alter any existing line. You do not write
+a competing advisory.
+
+Check one thing specifically: whether every action has a first step, an effort
+figure, and its preconditions, and whether every speculative claim has a
+tripwire. An advisory that fails those is not actionable, and saying so is part
+of this turn.
 
 Every paragraph starts with [${me}, ${TODAY}] and a confidence tag. Apply
 instructions/written_language_instructions.md.
@@ -715,11 +882,15 @@ take_turn() {
 
   before="$(line_count)"
   from_line="$(resume_line "${slot}")"
-  if [[ ! -f ${DISCUSSION_FILE} ]]; then
+  # OPENED covers the dry run, where no agent writes and the record therefore
+  # never appears. Without it every dry-run turn would print an opening prompt,
+  # which is not what a real run would send.
+  if [[ ! -f ${DISCUSSION_FILE} ]] && ((OPENED == 0)); then
     prompt="$(build_open_prompt "${slot}")"
   else
     prompt="$(build_turn_prompt "${slot}" "${round}" "${from_line}")"
   fi
+  OPENED=1
   # Keyed by slot rather than interface, so two slots on one interface do not
   # write over each other's transcript.
   log="${LOG_DIR}/${TOPIC}-r${round}-${slot}.json"
@@ -753,8 +924,8 @@ take_turn() {
   return "${TURN_CONTINUE}"
 }
 
-# The summary and review turns write to the summary file, so they are measured
-# but not counted against the discussion record's line counts.
+# The advice and dissent turns write to the advisory, so they are measured but
+# not counted against the discussion record's line counts.
 # Arguments: slot id, phase name, prompt, commit label
 closing_turn() {
   local slot="$1" phase="$2" prompt="$3" label="$4"
@@ -825,14 +996,15 @@ print_plan() {
   ((COMMIT == 1)) || commits='disabled'
   printf 'Topic:      %s\n' "${TOPIC}"
   printf 'Record:     %s\n' "${REL_DISCUSSION}"
+  printf 'Advice:     %s\n' "${REL_ADVICE}"
   printf 'Order:      %s then %s\n' \
     "$(display_name "${FIRST}")" "$(display_name "${SECOND}")"
   printf 'Rounds:     %s\n' "${ROUNDS}"
-  printf 'Closer:     %s\n' "$(display_name "${CLOSER}")"
   printf 'Commits:    %s\n' "${commits}"
   for slot in "${SLOT_ORDER[@]}"; do
-    printf 'Slot %-7s %s via %s (%s)\n' "${slot}" \
-      "${SLOT_NAME[${slot}]}" "${SLOT_AGENT[${slot}]}" "${SLOT_MODEL[${slot}]}"
+    printf 'Slot %-7s %-11s %s via %s (%s)\n' "${slot}" \
+      "${SLOT_ROLE[${slot}]}" "${SLOT_NAME[${slot}]}" \
+      "${SLOT_AGENT[${slot}]}" "${SLOT_MODEL[${slot}]}"
   done
 }
 
@@ -870,22 +1042,21 @@ run_rounds() {
   return 0
 }
 
+# The analyst writes the advisory and the challenger dissents against it. The
+# order is fixed by the roles rather than by who spoke last: a dissent needs
+# something to dissent from.
 run_closing_phase() {
-  local reviewer
+  printf '\n== Advisory: %s ==\n' "$(display_name "${ANALYST}")"
+  closing_turn "${ANALYST}" advice \
+    "$(build_advice_prompt "${ANALYST}" "$(resume_line "${ANALYST}")")" \
+    'advisory'
 
-  reviewer="$(other_slot "${CLOSER}")"
+  printf '\n== Dissent: %s ==\n' "$(display_name "${CHALLENGER}")"
+  closing_turn "${CHALLENGER}" dissent \
+    "$(build_dissent_prompt "${CHALLENGER}")" 'dissent'
 
-  printf '\n== Summary: %s ==\n' "$(display_name "${CLOSER}")"
-  closing_turn "${CLOSER}" summary \
-    "$(build_summary_prompt "${CLOSER}" "$(resume_line "${CLOSER}")")" \
-    'closing summary'
-
-  printf '\n== Summary review: %s ==\n' "$(display_name "${reviewer}")"
-  closing_turn "${reviewer}" review "$(build_review_prompt "${reviewer}")" \
-    'summary review'
-
-  printf '\nDone. Record: %s\n' "${REL_DISCUSSION}"
-  printf '      Summary: %s\n' "${REL_SUMMARY}"
+  printf '\nDone. Advice:  %s\n' "${REL_ADVICE}"
+  printf '      Record:   %s\n' "${REL_DISCUSSION}"
   printf '      Turn log: %s\n' "${STATE_FILE#"${REPO}"/}"
   usage_report
 }

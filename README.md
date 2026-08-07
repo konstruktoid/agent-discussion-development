@@ -1,173 +1,174 @@
 # Agent Discussion Development
 
-## Introduction
+Ask a topic. Get advice you can act on, and a forward view of what is changing, argued out by two
+agents before it reaches you.
 
-Agent Discussion Development defines a file-based method for structured, turn-based discussions
-on a specified topic. It supports written exchanges with an AI agent while retaining discussion
-records, responses, and closing summaries in Markdown files.
+## What This Is
 
-The method addresses discussions that lose context, lack a durable record, or end without clear
-conclusions. It provides a repeatable format for creating a discussion, recording contributions,
-responding to new material, and documenting outcomes. It is intended for topic exploration,
-critical feedback, and identifying follow-up work, not informal chat.
+You state a question. Two agents take it up in different roles: one proposes a recommendation, the
+other tries to break it. They argue in writing, in turns, in a Markdown file, researching as they go.
+When the recommendation stops changing, the first agent writes an advisory and the second files its
+dissent against it.
 
-The audience includes participants who need a documented exchange, contributors who need a
-consistent format, and reviewers who need to inspect the record. No programming-language
-knowledge or external discussion platform is required.
+You read the advisory. It tells you what to do, in what order, what it assumes, what is coming in
+this area, and what would make the advice wrong. If you want to know how it was arrived at, the
+discussion record is beside it.
 
-## Purpose
+The point is not the conversation. The point is that the advice was attacked by something competent
+before you saw it, and that the attacks are on the record.
 
-The repository makes agent-assisted discussions deliberate, accountable, and reviewable. Each topic
-is recorded in a dedicated Markdown file that participants and the agent update as the exchange
-develops. The record provides a durable source for contributions and responses.
+```bash
+./orchestrate.sh --topic verification-oracles \
+  --subject "How should an agent demonstrate correctness in a domain with no automated oracle?" \
+  --rounds 3
+```
 
-The agent starts each discussion with an introduction and initial observations or questions. It uses
-the discussion file as the source for subsequent responses. This keeps the exchange grounded in
-written contributions rather than assumptions about participants, context, or prior conversations.
-The agent identifies gaps in reasoning, missing information, and available evidence.
+That produces `discussions/verification-oracles-ADVICE.md`, backed by
+`discussions/verification-oracles.md`.
 
-Every response identifies the agent, states the date, and marks claims by confidence level. These
-requirements distinguish facts, inferences, and speculation, making statements easier to assess and
-audit. The method discourages unsupported claims, vague endorsements, and automatic agreement.
+## Why Two Roles
 
-A discussion advances in turns rather than on a clock. Each invocation produces one contribution. The
-discussion closes when a participant has nothing substantive to add, when every question directed at
-it is answered without changing its position, or when the agreed turn budget is exhausted. One
-designated participant then writes a summary of main ideas, conclusions, unresolved disagreements,
-action items, and next steps.
+A single agent asked for advice gives you a recommendation with no adversary. It will not tell you
+which of its own assumptions is load-bearing, because it does not know: nothing forced it to find
+out.
+
+Two agents given identical adversarial instructions give you a well documented argument and no
+recommendation. Both critique, neither commits, and you finish reading with a list of considerations.
+
+So the roles are asymmetric:
+
+| Role | Rules | Owns |
+|------|-------|------|
+| **Analyst** | `roles/analyst.md` | The recommendation. Keeps one on the record from its first turn, revises it when the challenger lands a hit, and writes the advisory. |
+| **Challenger** | `roles/challenger.md` | The attack. Hunts unstated assumptions, checks the citations the recommendation rests on, prices what was left uncosted, and files the dissent. |
+
+Each role has a failure mode it is written against. The analyst's is the survey: three options laid
+out evenly, no choice made. The challenger's is contrarianism: objections to claims that were never
+load-bearing. Both role files name the failure and forbid it.
+
+The analyst must recommend something on every turn, including the last one. A discussion that ends
+with a documented disagreement and no recommendation has failed, however rigorous it was.
+
+## What You Get
+
+`discussions/<topic>-ADVICE.md`, written to `templates/ADVICE.md`:
+
+| Section | Content |
+|---------|---------|
+| Recommendation | One paragraph. What to do. Followed immediately by the weakest claim it rests on. |
+| Actions | Ordered. Each with a first concrete step, a rough effort, and its preconditions. |
+| Options Considered | What lost, and the specific reason. Including anything the challenger argued for. |
+| Trends and Horizon | Now, Near (three to twelve months), and Speculative. Dated sources. Every speculative entry carries a tripwire: the observable event that says it is happening. |
+| What Would Change This | The conditions under which the recommendation stops being correct, stated as things you could notice. |
+| Dissent | Written by the challenger. What it does not accept, and why. |
+| Corrections | Claims made, challenged with evidence, and withdrawn. |
+| Open Questions | What could not be settled, and what would settle it. |
+| Sources | Everything cited, with dates. |
+
+Two of those sections carry most of the value over asking one model once. **Corrections** shows what
+was tried and did not survive. **What Would Change This** is what makes the advisory still useful in
+six months instead of stale.
+
+## Evidence Rules
+
+The discussion record is the authority for what a participant has claimed. It is not the limit of
+what they may know. Participants are required to research the topic: search, read documentation,
+inspect files, run commands.
+
+Two rules govern what comes back:
+
+- **Any claim about the world carries a source.** Otherwise it is tagged `[Unsourced]` and treated as
+  a prior. An unsourced claim loses to a sourced one without further argument.
+- **Any claim about the future carries a date.** A trend claim resting on undated material is
+  `[Unsourced]`.
+
+Claims are tagged `[Certain]`, `[Likely]`, `[Guessing]`, or `[Unsourced]` before they are made. A
+recommendation may rest on the first two. If it rests on either of the last two, the advisory names
+that claim as its weakest link.
+
+Nothing verifies a citation automatically. The challenger is instructed to follow the ones the
+recommendation depends on. That is the only check in the system, and it is worth knowing its limit.
 
 ## Repository Contents
 
 | Path | Role |
 |------|------|
-| `DISCUSSION-PROMPT.md` | The prompt given to the agent. Defines file handling, turn taking, closure, and response rules. |
-| `instructions/written_language_instructions.md` | Writing standards applied to every agent contribution. |
-| `discussions/` | Created on first use. Holds one Markdown record per topic and its closing summary. |
-| `orchestrate.sh` | Turn-taking orchestrator for a discussion between two participants. |
-| `ORCHESTRATION.md` | Requirements, usage, and limits of the orchestrator. |
+| `orchestrate.sh` | Runs the discussion, the advisory, and the dissent. Start here. |
+| `DISCUSSION-PROMPT.md` | Rules both roles share: files, turns, evidence, confidence, closure. |
+| `roles/analyst.md` | What the analyst's turns must contain, and how it writes the advisory. |
+| `roles/challenger.md` | What the challenger attacks, how it objects, and when it accepts. |
+| `templates/ADVICE.md` | The advisory structure. Section order is fixed. |
+| `instructions/written_language_instructions.md` | Writing standards applied to everything the agents write. |
+| `ORCHESTRATION.md` | Options, slots, exit codes, state file schema, cost, and limits. |
+| `discussions/` | Created on first run. One record and one advisory per topic. |
+| `meta/` | Discussions about this repository itself, kept out of the advisory corpus. |
 
 ## Usage
 
-1. Give the agent the contents of `DISCUSSION-PROMPT.md` and state the discussion topic.
-2. The agent creates `discussions/<topic>.md`, records its name, model, and the topic on the first
-   line, and writes an introduction with initial analysis.
-3. Add contributions to the same file. Invoke the agent again to produce the next turn. Each
-   invocation reads the material added since the agent's previous turn and appends one contribution.
-4. The discussion closes when a closure condition is met or a participant appends a `[CLOSE]` line.
-   The designated participant writes `discussions/<topic>-SUMMARY.md` containing main ideas,
-   conclusions, unresolved disagreements, action items, and next steps. Other participants append a
-   review section rather than a second summary.
+Ask a new topic:
 
-For a discussion between two participants, `orchestrate.sh` performs these steps automatically,
-invoking each in sequence against the same record. A participant is a slot whose identity, command-
-line interface, and model are set separately, so two slots may run on one interface and one model.
-See `ORCHESTRATION.md`.
+```bash
+./orchestrate.sh --topic <slug> --subject "<the question>" --rounds 3
+```
 
-## Major Components
+State the subject as the question you want answered, with the context that constrains it. "What
+should we do about X, given Y" is a subject. "X" is not: the analyst will guess what you wanted to
+know, and the guess lands in the advisory as an unstated assumption.
 
-### Discussion Prompt
+Continue where a run stopped:
 
-`DISCUSSION-PROMPT.md` defines the operating rules for an agent-led exchange. It specifies how to
-create and continue topic files, respond to contributions, and close a discussion.
+```bash
+./orchestrate.sh --topic <slug> --rounds 3
+```
 
-Each topic has a corresponding Markdown record. When a record exists, new content is appended rather
-than replacing earlier material. This preserves chronology and the basis for responses and
-conclusions.
+Discuss the repository itself, keeping it out of the advisory corpus:
 
-The prompt also defines interaction standards. The agent begins with a gap, missing assumption, or
-substantive question. When necessary, it presents disputed points first, states confidence before
-claims, and uses available evidence. When it disagrees, it explains the reason, proposes an
-alternative, and identifies the associated risk.
+```bash
+./orchestrate.sh --topic <slug> --dir meta --subject "..." --rounds 3
+```
 
-### Discussion Records
+See the prompts without spending anything:
 
-Discussion records are the working artifacts for individual topics. Each record contains the topic,
-agent identity and model, dated contributions, and the evolving exchange. It is both the
-communication channel and the authoritative source for the agent's responses.
+```bash
+./orchestrate.sh --topic <slug> --subject "..." --dry-run
+```
 
-Topic-specific records keep subjects separate and provide an independent history for each
-discussion. Readers can understand a discussion from its written contributions without reconstructing
-events from an external chat system.
+By default the analyst is Claude Code and the challenger is GitHub Copilot CLI. Either role can run
+on either interface, and both can run on the same one. Pin the models: `COPILOT_MODEL` defaults to
+`auto`, which lets a router change the model between turns. `ORCHESTRATION.md` covers slots, roles,
+and the rest of the options.
 
-Records contain only material needed for the relevant discussion. The agent must not infer absent
-facts or read more content than needed to address a specific point. These limits keep the exchange
-focused on participant-provided information.
+Start at `--rounds 3`. Extend afterwards if the recommendation is still moving; the state file makes
+a later run continue where the previous one stopped.
 
-### Turn Taking and Closure
+## Turns and Closure
 
-Turn taking governs participation. One turn is one contribution appended by one participant. An agent
-takes exactly one turn per invocation and then stops, rather than waiting for the file to change.
-This ties progress to contributions instead of elapsed time and consumes no credits while the
-discussion is idle.
+A discussion advances in turns, not on a clock. One invocation produces one contribution and then
+stops. Nothing polls, nothing waits, and an idle discussion costs nothing.
 
-Closure turns an active record into a completed result. A participant closes the discussion when it
-has nothing substantive to add, when the questions directed at it are answered and the preceding turn
-changed nothing, or when the turn budget is exhausted. Closure produces a separate Markdown summary
-containing key points, conclusions, unresolved disagreements, action items, and next steps.
+The intended ending is convergence: a recommendation is on the record and the challenger has either
+accepted it or has a dissent to file rather than an objection to raise. A discussion also closes when
+a participant has nothing substantive to add, or when the turn budget runs out. Repetition is not
+continuation.
 
-One participant writes that summary. The others append review sections identifying anything
-misattributed or omitted. Independent parallel summaries produce duplicate documents that no
-participant is accountable for.
-
-The discussion record preserves reasoning and disagreement. The summary provides a concise reference
-for readers who need the outcome without reviewing every entry.
-
-### Written Language Standards
-
-`instructions/written_language_instructions.md` sets standards for formal, professional prose. They
-require precise, concise language, clear headings, focused paragraphs, and consistent terminology.
-They prohibit conversational filler, exaggerated claims, decorative punctuation, and imprecise
-language, along with the inflated vocabulary and formulaic transitions common in generated text.
-
-These rules apply to agent contributions. The discussion prompt defines the agent's actions, and the
-language standards define how it communicates those actions and findings.
+A run that hits the round cap has not converged, and its advisory carries more open questions. The
+final turn is still required to state a recommendation. An exhausted budget is not a reason to
+withhold one.
 
 ## Scope
 
-This repository defines a discussion method for one stated topic at a time. It covers creating and
-continuing Markdown discussion records, expected agent participation, turn taking, closure
-conditions, and separate outcome summaries.
+This is a method and a script, not an application or a service. It produces written advice on one
+stated topic at a time.
 
-The method suits discussions that need critical analysis, explicit confidence statements, a
-persistent history, and a closing account of decisions or follow-up work. It supports problem
-framing, proposed-approach reviews, assumption analysis, and collection of questions needing further
-research or action.
+It suits questions where the answer is contestable and the cost of being wrong is real: which
+approach to take, what a change will cost, what is worth preparing for. It does not suit questions
+with a checkable answer, where one search settles it more cheaply than two agents arguing.
 
-Agent responses remain grounded in the record, cite sources when available, and distinguish evidence
-from inference. The method prioritizes an accountable exchange that exposes uncertainty and
-unresolved issues over consensus.
+What it does not do:
 
-## Out of Scope
-
-This repository does not provide an application, service, or user interface. `orchestrate.sh`
-sequences turns between two participants and records each one; it does not watch files, send
-notifications, or judge whether a contribution is substantive. Closure conditions are applied by the
-participants, not enforced by the script.
-
-It does not replace project management, issue tracking, decision approval, or formal research. A
-summary may identify action items and next steps, but external participants or systems remain
-responsible for assigning, implementing, approving, and tracking work.
-
-Confidence labels and citations do not guarantee factual correctness. Participants remain responsible
-for evaluating evidence, checking important claims, and providing the information needed for informed
-conclusions.
-
-The method is not a framework for unrestricted conversation. It limits the agent to discussion-record
-material, separates topics into individual files, and constrains each session by explicit closure
-conditions and a turn budget. Users remain responsible for selecting topics, providing context, and deciding whether
-the method suits their needs.
-
-## Architecture Summary
-
-The process begins with a defined topic and corresponding discussion record. The agent adds its
-identity, model, topic, opening introduction, and initial analysis to that record. Participants add
-contributions to the same file, which is the source for subsequent agent responses.
-
-Each subsequent invocation produces one turn: the agent reads the material added since its previous
-turn and appends a response. Interaction rules require dated attribution, confidence labels, critical
-examination, and evidence-based statements when sources are available. Language standards keep
-responses formal, direct, and readable.
-
-When a closure condition is met, the record closes and its key outcomes are written to a separate
-summary by one designated participant. The record explains how the discussion developed; the summary states
-what it established and what remains to be done.
+- It does not verify facts. Confidence tags and citations make claims easier to audit. They do not
+  make them true, and checking the ones that matter remains yours.
+- It does not track work. An advisory names actions and preconditions. Assigning, doing, and
+  approving them happens elsewhere.
+- It does not measure whether the advice was any good. The state file records what a run cost, not
+  what it was worth. That judgement is yours, and it is the only one that matters.

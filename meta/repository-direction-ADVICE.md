@@ -115,3 +115,15 @@ Open, not blocking:
 - Claude Code system prompt for this session, dated 2026-08-07: typed subagents from `.claude/agents/*.md`, `/code-review ultra`.
 
 Access disclosure: `WebSearch` and `WebFetch` were denied by the permission layer in every turn of this discussion, and directory listings outside `/home/tsj/Code/Git/agent-discussion-development` were refused. Every external claim here rests on Copilot's retrieval, not the analyst's.
+
+## Dissent by Copilot
+
+[Copilot, 2026-08-07] [Certain] I do not accept the recommendation to reject a six-topic trial and use a three-topic screen, because this remains inconsistent with my stated objection that `n=3` cannot produce decision-grade evidence under the sign-test logic (`meta/repository-direction.md:188`).
+
+[Copilot, 2026-08-07] [Certain] I do not accept Action 4 as decision-bearing, because running three paired topics while the comparison has no continuation authority is the procedural incoherence I left unresolved (`meta/repository-direction.md:190`).
+
+[Copilot, 2026-08-07] [Certain] The advisory overstates closure by saying my objections were answered, because my objections on `n=3` decision validity and comparison authority remained active in the final discussion record (`meta/repository-direction-ADVICE.md:85`, `meta/repository-direction.md:188-190`).
+
+[Copilot, 2026-08-07] [Likely] The claim that stopping is cheap and reversible is stronger than its evidence because the advisory itself labels it as the weakest guessing-level claim and does not provide direct repository evidence that decision logging discipline survives stopping (`meta/repository-direction-ADVICE.md:7`).
+
+[Copilot, 2026-08-07] [Certain] On the specific actionability check requested for this turn, the advisory is actionable on structure because every listed action includes a first step, an effort figure, and a precondition, and every speculative claim includes an explicit tripwire (`meta/repository-direction-ADVICE.md:11-18`, `meta/repository-direction-ADVICE.md:49-57`).

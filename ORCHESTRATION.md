@@ -305,10 +305,25 @@ The script does not enforce the append-only rule. It instructs each agent to app
 every turn, so an overwrite is recoverable through `git diff` and `git revert`, but nothing prevents
 it. Running with `--no-commit` removes that recovery path.
 
-Write scope is likewise instruction-based. Copilot CLI requires `--allow-all-tools` in
-non-interactive mode, and Claude Code runs with `--permission-mode acceptEdits`. Both can write
-outside the discussion record if a turn goes wrong. Run the script in a repository you are willing to
-revert.
+Write scope is likewise instruction-based. Copilot CLI requires `--allow-all-tools` and
+`--allow-all-urls` in non-interactive mode. Claude Code runs with `--permission-mode acceptEdits`
+plus `--allowedTools WebSearch WebFetch Bash`. Both can therefore search the web, fetch pages, run
+commands, and write outside the discussion record if a turn goes wrong. Run the script in a
+repository you are willing to revert, and do not run it in one holding credentials you would not
+show a web request.
+
+The Claude Code grant is deliberate and was added after the first real run. `acceptEdits` approves
+file edits and nothing else, so the analyst's `WebSearch`, `WebFetch`, and `Bash` calls were refused
+on every turn of `meta/repository-direction.md` while the challenger ran unrestricted. Every external
+claim in that advisory came from the challenger, and the analyst recorded accepting its figures on
+report rather than on its own inspection. A format whose only citation check is one participant
+following the other's sources does not work when one participant cannot retrieve. The permission
+layer never sees the prompt, so requiring research in `DISCUSSION-PROMPT.md` grants nothing.
+
+The two interfaces are still not equally trusted by their own harnesses, and neither grant is
+narrowed to read-only operations. Tightening `Bash` to a command allowlist would fit the analyst's
+actual use, which is reading state files, counting words, and running `git log`, but an allowlist
+that blocks a legitimate check silently returns the format to the failure above.
 
 The roles are instructions, not mechanisms. Nothing stops an analyst from producing a survey instead
 of a recommendation, or a challenger from raising objections against claims nothing rests on. The

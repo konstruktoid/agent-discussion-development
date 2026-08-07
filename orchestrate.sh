@@ -835,10 +835,23 @@ run_agent() {
 
   case "${agent}" in
     claude)
+      # acceptEdits auto-approves file edits and nothing else, so research and
+      # verification are denied unless the tools are named. The first real run
+      # of this format discovered that the hard way: WebSearch, WebFetch, and
+      # Bash were refused on every turn of meta/repository-direction.md, so
+      # every external claim in the advisory came from the Copilot slot, which
+      # runs with --allow-all-tools. The analyst recorded accepting the
+      # challenger's figures on report rather than on its own inspection.
+      #
+      # A discussion in which one participant can retrieve and the other cannot
+      # is not the format this repository describes. These three restore parity
+      # with the Copilot slot; see ORCHESTRATION.md, "Limits", for what that
+      # grant means.
       command_line=(
         claude -p "${prompt}"
         --model "${model}"
         --permission-mode acceptEdits
+        --allowedTools WebSearch WebFetch Bash
         --add-dir "${REPO}"
         --output-format json
       )

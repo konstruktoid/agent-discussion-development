@@ -12,7 +12,15 @@ Run one with `--dir meta`:
 
 ## Contents
 
-The three records here predate the analyst and challenger roles. They ran under the earlier format,
+`repository-direction.md` and `repository-direction-ADVICE.md`, dated 2026-08-07, are the first
+output of the analyst and challenger format. Read the advisory with one caveat: the analyst's
+`WebSearch`, `WebFetch`, and `Bash` calls were refused by the permission layer on every turn, which
+the advisory discloses at its end. Every external claim in it came from the challenger, and the
+analyst recorded accepting the challenger's commit figures on report rather than on its own
+inspection. `orchestrate.sh` now passes `--allowedTools WebSearch WebFetch Bash`, so a rerun would
+not have that defect. The recommendation was reached under it.
+
+The other three records predate the analyst and challenger roles. They ran under the earlier format,
 in which both participants received identical adversarial rules and the closing turn produced a
 `-SUMMARY.md` rather than an advisory. They are kept because they document how the method reached
 its current form, and because the cost figures in `.state/` are the only measurements of the harness
@@ -20,6 +28,7 @@ that exist.
 
 | Record | Subject |
 |--------|---------|
+| `repository-direction.md` | What this repository should become over the next twelve months. The first run of the current format. |
 | `repository-purpose.md` | What the method is for. |
 | `repository-future.md` | Whether the method earns its cost, and how that would be measured. |
 | `usage-capture-test.md` | A short run made to confirm the per-turn cost capture worked. |

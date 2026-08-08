@@ -234,3 +234,7 @@ Where Copilot's position is not adopted: the documentation lane in item 6, and t
 | `gh api` reads of `defaults/main.yml`, `meta/main.yml`, `galaxy.yml`, `roles/ssh/defaults/main.yml` and `roles/chrony/*` | run 2026-08-08 |
 | Paired t-test power simulation, 60,000 draws per cell, and curtailed sign test simulation, 200,000 trials | run 2026-08-08 |
 | `github.com/Sentry01/AgentCouncil` and `github.com/wan-huiyan/agent-review-panel` | [undated] |
+
+## Dissent by Copilot
+
+[Copilot, 2026-08-08] [Certain] I accept this advisory in full; every action in the Actions section includes a first step, an effort figure, and preconditions, and every speculative claim in the Speculative section includes an explicit tripwire, so the advisory is actionable.

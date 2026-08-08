@@ -181,7 +181,9 @@ Termination:
   run was stopped by a signal.
 
 Exit status:
-  0 success, 64 usage error, 65 invalid input, 69 discussion record missing,
+  0 success, 64 usage error, 65 invalid input, 69 the discussion record is
+  missing and no --subject was given, the working copy is not a git repository,
+  or an agent exited non-zero, 73 the log directory could not be created,
   127 a required command is not installed.
 EOF
 }
@@ -930,6 +932,17 @@ take_turn() {
   # Checked explicitly: this function is called from a context where errexit is
   # suppressed, so an agent failure would otherwise be recorded as a turn.
   if ! run_agent "${slot}" "${prompt}" "${log}"; then
+    # A failed turn is still a billed turn. A session limit or an API error can
+    # spend dollars and produce no text, and dropping the row leaves the state
+    # file understating what the run cost, which is the one measurement of the
+    # harness that exists. The row carries a line count before the turn and "-"
+    # after it, a shape no other row has: the advice and dissent rows carry "-"
+    # in both. resume_line skips it, so the slot re-reads from where it started.
+    elapsed=$(($(date +%s) - started))
+    IFS=$'\t' read -r cost unit tin tout <<<"$(extract_usage "${slot}" "${log}")"
+    record_turn "${round}" "${slot}" "${before}" - "${elapsed}" \
+      "${cost}" "${unit}" "${tin}" "${tout}"
+    err "failed turn recorded: cost ${cost} ${unit}, tokens in ${tin} out ${tout}"
     return 69
   fi
 

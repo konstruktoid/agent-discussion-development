@@ -17,8 +17,18 @@ output of the analyst and challenger format. Read the advisory with one caveat: 
 `WebSearch`, `WebFetch`, and `Bash` calls were refused by the permission layer on every turn, which
 the advisory discloses at its end. Every external claim in it came from the challenger, and the
 analyst recorded accepting the challenger's commit figures on report rather than on its own
-inspection. `orchestrate.sh` now passes `--allowedTools WebSearch WebFetch Bash`, so a rerun would
-not have that defect. The recommendation was reached under it.
+inspection. `orchestrate.sh` now passes `--allowedTools WebSearch WebFetch Bash`, so the rerun below
+does not have that defect. The recommendation was reached under it.
+
+`repository-direction-SOLO-ADVICE.md`, dated 2026-08-08, answers the same subject in one session
+under the same template, with no challenger and no permission defect. `arm-comparison.md` sets the
+two side by side and states what the pair does and does not establish: the arms differ in tool
+access as well as in shape, so the comparison does not measure orchestration.
+
+`repository-direction-rerun.md` is the orchestrated arm run again under the current commit, which is
+what a matched pair requires. Its analyst was instructed not to read the earlier records and
+disclosed in its first paragraph that a `grep` across the repository showed it part of them anyway,
+so it is a second opinion rather than a blind rerun.
 
 The other three records predate the analyst and challenger roles. They ran under the earlier format,
 in which both participants received identical adversarial rules and the closing turn produced a
@@ -29,6 +39,8 @@ that exist.
 | Record | Subject |
 |--------|---------|
 | `repository-direction.md` | What this repository should become over the next twelve months. The first run of the current format. |
+| `repository-direction-rerun.md` | The same subject, rerun under the current commit with the analyst able to retrieve. |
+| `arm-comparison.md` | Not a discussion. The orchestrated arm measured against the solo arm, and the confound between them. |
 | `repository-purpose.md` | What the method is for. |
 | `repository-future.md` | Whether the method earns its cost, and how that would be measured. |
 | `usage-capture-test.md` | A short run made to confirm the per-turn cost capture worked. |

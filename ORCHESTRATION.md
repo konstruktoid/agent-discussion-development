@@ -174,8 +174,12 @@ moment it is accepted. Declaring more than two slots, declaring one twice, givin
 giving a slot whose id is not an interface name without an explicit `--agent`, and giving two slots
 the same role, are each rejected with status 65.
 
-An agent that exits non-zero stops the run at that turn. Its diagnostics are printed, no row is
-written to the state file for the failed turn, and the turns already committed remain committed.
+An agent that exits non-zero stops the run at that turn. Its diagnostics are printed, the turns
+already committed remain committed, and a row is written to the state file recording what the failed
+turn cost. A turn can spend money and produce no text: a session limit ended round 2 of
+`meta/repository-direction-rerun` after 0.5052575 United States dollars and 4,191 output tokens
+(`api_error_status` 429 in `meta/.logs/repository-direction-rerun-r2-claude.json`, 2026-08-08).
+Discarding that row would leave the state file understating the run.
 
 ## Execution Model
 
@@ -213,7 +217,7 @@ write them from the final exchange alone.
 | 1 | Round number, or `advice` or `dissent` for a closing turn. Round `0` marks a seeded resume point. |
 | 2 | Slot id, not the interface: two slots on one interface must stay distinguishable here, and this is the column `resume_line` matches on. |
 | 3 | Discussion record line count before the turn, or `-` for a closing turn. |
-| 4 | Line count after the turn, or `-` for a closing turn. |
+| 4 | Line count after the turn, `-` for a closing turn, and `-` for a failed turn. |
 | 5 | Wall-clock seconds, measured by the script around the invocation. |
 | 6 | Cost reported by the interface. |
 | 7 | Cost unit: `usd` for Claude Code, `aiu` for Copilot AI units. |
@@ -222,6 +226,10 @@ write them from the final exchange alone.
 
 Unavailable quantities are recorded as `-` rather than `0`, so an absent measurement is never read as
 a zero one. Copilot does not report input tokens, so field 8 is `-` for its turns.
+
+A numeric field 3 with `-` in field 4 identifies a failed turn, since a closing turn carries `-` in
+both. Its cost counts in the per-slot totals, because it was spent. `resume_line` ignores it, so the
+slot re-reads from the line it started at when the run is resumed.
 
 Both interfaces run with `--output-format json`, and the transcript goes to
 `<dir>/.logs/<topic>-<phase>-<slot>.json` rather than to the console. The filename carries the slot

@@ -242,6 +242,10 @@ reported quantity, since wall time is measured independently.
 A transcript is a full record of what an agent read and wrote, so the log directory is created with
 mode 0700 and is untracked. Nothing in it is committed.
 
+The state file is committed with the record and the advisory in each turn's commit, so a run leaves
+nothing uncommitted behind it. Its rows are the only account of what a run cost, and they are worth
+no more than the history that keeps them.
+
 ## Termination and Closure
 
 The closure conditions are stated in `DISCUSSION-PROMPT.md` and applied by the participants. The

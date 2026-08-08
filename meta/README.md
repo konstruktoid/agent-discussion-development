@@ -25,10 +25,13 @@ under the same template, with no challenger and no permission defect. `arm-compa
 two side by side and states what the pair does and does not establish: the arms differ in tool
 access as well as in shape, so the comparison does not measure orchestration.
 
-`repository-direction-rerun.md` is the orchestrated arm run again under the current commit, which is
-what a matched pair requires. Its analyst was instructed not to read the earlier records and
-disclosed in its first paragraph that a `grep` across the repository showed it part of them anyway,
-so it is a second opinion rather than a blind rerun.
+`repository-direction-rerun.md` and `repository-direction-rerun-ADVICE.md`, dated 2026-08-08, are the
+orchestrated arm run again under the current commit, which is what a matched pair requires. Its
+analyst was instructed not to read the earlier records and disclosed in its first paragraph that a
+`grep` across the repository showed it part of them anyway. Both the record and the advisory say so
+at the top: treat it as a second opinion rather than as an independent replication, and do not score
+it against the earlier arm. `arm-comparison.md` therefore still describes the pair it was written
+about, and the clean comparison it asks for does not exist.
 
 The other three records predate the analyst and challenger roles. They ran under the earlier format,
 in which both participants received identical adversarial rules and the closing turn produced a

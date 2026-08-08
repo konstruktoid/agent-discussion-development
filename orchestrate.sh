@@ -44,6 +44,7 @@ LOG_DIR=''
 DISCUSSION_FILE=''
 REL_DISCUSSION=''
 REL_ADVICE=''
+REL_STATE=''
 STATE_FILE=''
 TODAY=''
 ANALYST=''
@@ -464,10 +465,11 @@ prepare_paths() {
   DISCUSSION_FILE="${DISCUSSIONS}/${TOPIC}.md"
   REL_DISCUSSION="${DISCUSSION_DIR}/${TOPIC}.md"
   REL_ADVICE="${DISCUSSION_DIR}/${TOPIC}-ADVICE.md"
+  REL_STATE="${DISCUSSION_DIR}/.state/${TOPIC}.tsv"
   STATE_FILE="${STATE_DIR}/${TOPIC}.tsv"
   TODAY="$(date +%Y-%m-%d)"
   readonly DISCUSSIONS STATE_DIR LOG_DIR DISCUSSION_FILE
-  readonly REL_DISCUSSION REL_ADVICE STATE_FILE TODAY
+  readonly REL_DISCUSSION REL_ADVICE REL_STATE STATE_FILE TODAY
 
   mkdir -p -- "${DISCUSSIONS}" "${STATE_DIR}"
   # The logs hold whole agent transcripts, so they are created readable by their
@@ -595,7 +597,14 @@ commit_turn() {
   ((COMMIT == 1)) || return 0
   # Stage each path separately. A single missing pathspec aborts the whole add,
   # and the advisory does not exist until the closing turn.
-  for rel in "${REL_DISCUSSION}" "${REL_ADVICE}"; do
+  #
+  # The state file is staged with them. It is the only record of what a run
+  # cost, and leaving it out meant every run ended with its measurements
+  # uncommitted, to be noticed later or not at all: commit 409df75 exists only
+  # to add a state file two turns after the turns that wrote it. The logs are
+  # not staged, and are excluded by .gitignore: a transcript is everything an
+  # agent read and wrote.
+  for rel in "${REL_DISCUSSION}" "${REL_ADVICE}" "${REL_STATE}"; do
     if [[ -f ${REPO}/${rel} ]]; then
       git -C "${REPO}" add -- "${rel}" || err "git add failed for ${rel}"
     fi

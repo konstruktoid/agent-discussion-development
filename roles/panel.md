@@ -60,8 +60,10 @@ question separately and you will not see its work until the next section.
   in `claims` that establishes it: the source that counts how often comparable cases happened. Find
   it yourself; no other model's rate is given to you. Start from it, and say in the position what
   moved you away from it. The claim needs a source or a command: a base rate cited to an unsourced
-  claim, or to a claim that says there is no base rate, is refused. Use an empty object when there
-  are no predictions.
+  claim, or to a claim that says there is no base rate, is refused. When you looked and found no
+  count of comparable cases, give `{"none_found": "what you searched and why nothing fits"}` with no
+  rate and no claim; the reader sees "none found", and nobody averages it. Use an empty object when
+  there are no predictions.
 - `resolved` lists each prediction that has already happened or can no longer happen, with `yes` or
   `no` and the sourced claim that shows it. Still give it a probability. Use an empty object when
   none is settled.

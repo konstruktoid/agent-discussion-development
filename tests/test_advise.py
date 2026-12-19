@@ -592,6 +592,40 @@ class PositionTest(unittest.TestCase):
             with self.subTest(bad=bad), self.assertRaises(advise.AdviseError):
                 advise.validate_base_rates(bad, ["F1"], self.CLAIMS, "p1")
 
+    def test_none_found_needs_a_reason_and_no_claim_or_rate(self):
+        reason = "Searched CISA and NVD; no count of comparable releases exists."
+        good = {"base_rates": {"F1": {"none_found": reason}, "F2": {"rate": 0.2, "claim": "C1"}}}
+        found = advise.validate_base_rates(good, ["F1", "F2"], self.CLAIMS, "p1")
+        self.assertEqual(found, {"F1": {"none_found": reason}, "F2": {"rate": 0.2, "claim": "C1"}})
+        for bad in (
+            {"none_found": ""},
+            {"none_found": "  "},
+            {"none_found": ["none"]},
+            {"none_found": reason, "claim": "C1"},
+            {"none_found": reason, "rate": 0.5},
+        ):
+            with self.subTest(bad=bad), self.assertRaises(advise.AdviseError):
+                advise.validate_base_rates({"base_rates": {"F1": bad}}, ["F1"], self.CLAIMS, "p1")
+
+    def test_none_found_stays_out_of_the_median(self):
+        panel = [advise.Participant("p1", "claude", "opus"), advise.Participant("p2", "copilot", "gpt-6"),
+                 advise.Participant("p3", "copilot", "gemini-3")]  # fmt: skip
+        prediction = {
+            "id": "F1", "question": "Q?", "date": "2099-01-01", "resolution_source": "s", "comparison_class": "c",
+        }  # fmt: skip
+        rates = [{"rate": 0.2, "claim": "C1"}, {"rate": 0.4, "claim": "C1"}, {"none_found": "Nothing fits."}]
+        initial = {
+            m.name: {"base_rates": {"F1": rate}, "probabilities": {"F1": 0.5}} for m, rate in zip(panel, rates)
+        }
+        final = {m.name: {"probabilities": {"F1": 0.5}, "replies": []} for m in panel}
+        text = "\n".join(advise.render_predictions([prediction], panel, ["a", "b", "c"], initial, final))
+        self.assertIn("| 0.30 (0.20 to 0.40); none found: P3 |", text)
+        self.assertIn("| F1 | base 0.20 (P1:C1), 0.50 to 0.50 | base 0.40 (P2:C1), 0.50 to 0.50 |", text)
+        self.assertIn("| base none found, 0.50 to 0.50 |", text)
+        alone = {m.name: {"base_rates": {"F1": {"none_found": "x"}}, "probabilities": {"F1": 0.5}} for m in panel}
+        text = "\n".join(advise.render_predictions([prediction], panel, ["a", "b", "c"], alone, final))
+        self.assertIn("| none found | 0.50 (0.50 to 0.50) |", text)
+
     def test_a_settled_prediction_names_its_answer_and_a_sourced_claim(self):
         good = {"resolved": {"F1": {"answer": "yes", "claim": "C1"}}}
         self.assertEqual(

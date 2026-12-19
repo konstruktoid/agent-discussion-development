@@ -520,11 +520,21 @@ def validate_base_rates(
         return {}
     if not isinstance(rates, dict) or set(rates) != set(ids):
         raise AdviseError(f"{label} must give one base rate for each of {', '.join(ids)}")
+    found: dict[str, dict[str, Any]] = {}
     for key, item in rates.items():
+        if isinstance(item, dict) and "none_found" in item:
+            reason = item["none_found"]
+            if set(item) != {"none_found"} or not isinstance(reason, str) or not reason.strip():
+                raise AdviseError(
+                    f"{label} base rate for {key} must be a rate and a claim, or only none_found with a reason"
+                )
+            found[key] = {"none_found": reason.strip()}
+            continue
         if not isinstance(item, dict) or not _is_probability(item.get("rate")):
             raise AdviseError(f"{label} base rate for {key} must have a rate from 0 to 1")
         _evidence_claim(claims, item.get("claim"), f"base rate for {key}", label)
-    return {key: {"rate": float(rates[key]["rate"]), "claim": rates[key]["claim"]} for key in ids}
+        found[key] = {"rate": float(item["rate"]), "claim": item["claim"]}
+    return {key: found[key] for key in ids}
 
 
 def validate_resolved(
@@ -1650,12 +1660,17 @@ def render_predictions(
     ]  # fmt: skip
     for item in predictions:
         key = item["id"]
-        rates = [initial[m.name]["base_rates"][key]["rate"] for m in panel]
+        given = {m.name: initial[m.name]["base_rates"][key] for m in panel}
+        rates = [rate["rate"] for rate in given.values() if "rate" in rate]
+        missing = [Ask.label(m) for m in panel if "rate" not in given[m.name]]
+        base = _spread(rates) if rates else "none found"
+        if rates and missing:
+            base += f"; none found: {', '.join(missing)}"
         before = [initial[m.name]["probabilities"][key] for m in panel]
         after = [final[m.name]["probabilities"][key] for m in panel]
         cells = (
             key, item["question"], item["date"], item["resolution_source"], item["comparison_class"],
-            _spread(rates), _spread(before), _spread(after),
+            base, _spread(before), _spread(after),
         )  # fmt: skip
         lines.append("| " + " | ".join(_cell(cell) for cell in cells) + " |")
     lines += [
@@ -1668,8 +1683,9 @@ def render_predictions(
         cells = []
         for m in panel:
             rate = initial[m.name]["base_rates"][key]
+            base = f"{rate['rate']:.2f} ({Ask.label(m)}:{rate['claim']})" if "rate" in rate else "none found"
             cells.append(
-                f"base {rate['rate']:.2f} ({Ask.label(m)}:{rate['claim']}), "
+                f"base {base}, "
                 f"{initial[m.name]['probabilities'][key]:.2f} to {final[m.name]['probabilities'][key]:.2f}"
             )
         lines.append(f"| {key} | " + " | ".join(cells) + " |")

@@ -657,6 +657,27 @@ class PositionTest(unittest.TestCase):
         self.assertIn("settled: yes per P1:C2", table({"P1:C2": {"status": "contested"}}))
         self.assertIn("settled: yes per P1:C2", table({"P1:C2": {"status": "open"}}))
 
+    def test_a_base_rate_on_a_withdrawn_claim_is_left_out_and_a_weak_one_is_flagged(self):
+        panel = [advise.Participant("p1", "claude", "opus"), advise.Participant("p2", "copilot", "gpt-6"),
+                 advise.Participant("p3", "copilot", "gemini-3")]  # fmt: skip
+        prediction = {
+            "id": "F1", "question": "Q?", "date": "2099-01-01", "resolution_source": "s", "comparison_class": "c",
+        }  # fmt: skip
+        initial = {
+            m.name: {"base_rates": {"F1": {"rate": rate, "claim": claim}}, "probabilities": {"F1": 0.5}}
+            for m, rate, claim in zip(panel, (0.2, 0.4, 0.6), ("C1", "C2", "C3"))
+        }
+        final = {m.name: {"probabilities": {"F1": 0.5}, "replies": []} for m in panel}
+        status = {"P1:C1": {"status": "withdrawn"}, "P2:C2": {"status": "open"}, "P3:C3": {"status": "contested"}}
+        text = "\n".join(advise.render_predictions([prediction], panel, ["a", "b", "c"], initial, final, status))
+        self.assertIn(
+            "| 0.50 (0.40 to 0.60); withdrawn claim, left out: P1; claim still open: P2; claim in dispute: P3 |", text
+        )
+        self.assertIn("base 0.20 (P1:C1, withdrawn), 0.50 to 0.50", text)
+        self.assertIn("base 0.40 (P2:C2, open), 0.50 to 0.50", text)
+        alone = advise.render_predictions([prediction], panel[:1], ["a"], {"p1": initial["p1"]}, final, status)
+        self.assertIn("| withdrawn claim, left out: P1 |", "\n".join(alone))
+
     def test_none_found_stays_out_of_the_median(self):
         panel = [advise.Participant("p1", "claude", "opus"), advise.Participant("p2", "copilot", "gpt-6"),
                  advise.Participant("p3", "copilot", "gemini-3")]  # fmt: skip
@@ -734,9 +755,12 @@ class SummaryTest(unittest.TestCase):
                 advise.write_json(Path(temporary) / member.name / "final.json", {"replies": []})
                 advise.write_json(Path(temporary) / member.name / "disproof.json", {"challenges": []})
             advise.write_json(Path(temporary) / "frame.json", FRAME)
-            with mock.patch.object(ask, "_session", return_value='{"summary": "x"}'):
-                with self.assertRaisesRegex(advise.AdviseError, "must be Markdown"):
-                    ask.summary()
+            with (
+                mock.patch.object(ask, "_session", return_value='<summary>{"summary": "x"}</summary>'),
+                mock.patch("builtins.print"),
+                self.assertRaisesRegex(advise.AdviseError, "must be Markdown"),
+            ):
+                ask.summary()
             self.assertFalse((Path(temporary) / "summary.md").exists())
 
     def test_the_summary_gets_the_benchmark_coverage_and_the_claim_statuses(self):
@@ -750,10 +774,47 @@ class SummaryTest(unittest.TestCase):
                 advise.write_json(Path(temporary) / member.name / "initial.json", {"settings": settings})
             advise.write_json(Path(temporary) / "frame.json", FRAME | {"benchmarks": ["DISA"]})
             sent = {}
-            with mock.patch.object(ask, "_session", side_effect=lambda *a, **k: sent.update(a[3]) or "Summary."):
+            with mock.patch.object(
+                ask, "_session", side_effect=lambda *a, **k: sent.update(a[3]) or "<summary>Summary.</summary>"
+            ):
                 ask.summary()
             self.assertEqual(sent["settings-coverage.json"]["settings"][0]["coverage"]["DISA"][0]["status"], "required")
             self.assertEqual(sent["claim-status.json"], {})
+
+
+class SummaryTextTest(unittest.TestCase):
+    def test_only_the_tagged_block_is_the_summary(self):
+        reply = "I have read the files and am writing the summary now.\n<summary>\nTwo settings.\n</summary>\nDone."
+        self.assertEqual(advise.extract_summary(reply), "Two settings.")
+        for bad in (
+            "No tags here.",
+            "<summary>a</summary><summary>b</summary>",
+            "<summary>  </summary>",
+            '<summary>{"summary": "x"}</summary>',
+            "<summary>```json\n{}```</summary>",
+        ):
+            with self.subTest(bad=bad), self.assertRaises(advise.AdviseError):
+                advise.extract_summary(bad)
+
+    def test_a_summary_without_tags_is_asked_for_once_more(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            ask = make_ask(temporary)
+            for member in ask.panel:
+                (Path(temporary) / member.name).mkdir()
+                advise.write_json(Path(temporary) / member.name / "final.json", {"replies": []})
+                advise.write_json(Path(temporary) / member.name / "disproof.json", {"challenges": []})
+            advise.write_json(Path(temporary) / "frame.json", FRAME)
+            replies = iter(["Plain text, no tags.", "Narration.\n<summary>The answer.</summary>"])
+            asked = []
+
+            def session(member, phase, task, files, web):
+                asked.append((phase, web, "previous-reply.txt" in files))
+                return next(replies)
+
+            with mock.patch.object(ask, "_session", side_effect=session), mock.patch("builtins.print"):
+                ask.summary()
+            self.assertEqual(asked, [("summary", False, False), ("summary-repair", False, True)])
+            self.assertEqual((Path(temporary) / "summary.md").read_text(), "The answer.\n")
 
 
 class DeferralTest(unittest.TestCase):
@@ -937,6 +998,14 @@ class WebEvidenceTest(unittest.TestCase):
             lines = advise.quoted_evidence(evidence, Path("/nowhere"))
             self.assertEqual(lines, ["  - https://kernel.example/slub.c (source-unreadable)"])
         advise._PAGES.clear()
+
+    def test_a_short_quote_in_a_reply_is_looked_up_as_whole_words(self):
+        advise._PAGES.clear()
+        evidence = 'https://stigaview.example/rhel9: "2024-07-17"'
+        with mock.patch.object(advise.cc, "fetch_url", return_value="V2R1 released 2024-07-17 by DISA."):
+            lines = advise.quoted_evidence(evidence, Path("/nowhere"))
+        advise._PAGES.clear()
+        self.assertEqual(lines, ["  - https://stigaview.example/rhel9 (short-quote-found)"])
 
     def test_reply_sessions_have_the_web_and_no_shell(self):
         member = advise.Participant("p1", "copilot", "gpt-6")
@@ -1154,7 +1223,11 @@ class AskFlowTest(unittest.TestCase):
                 "changed": f"Nothing, said {member.name}.", "unresolved": f"Doubt held by {member.name}.",
             },
         }.get(phase)  # fmt: skip
-        return advise.Reply(json.dumps(data) if data else "Rain is likely.\n\n## Where the Evidence Points\n\nAll.")
+        summary = (
+            "I have read the files and am writing the summary now.\n<summary>\nRain is likely.\n\n"
+            "## Where the Evidence Points\n\nAll.\n</summary>"
+        )
+        return advise.Reply(json.dumps(data) if data else summary)
 
     def test_every_phase(self):
         parser = advise.build_parser()

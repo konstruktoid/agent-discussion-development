@@ -38,6 +38,8 @@ COMMAND_OUTPUT = "command-output.json"
 
 # A shorter quote, such as a bare figure, matches by accident.
 MIN_QUOTE_CHARS = 20
+# Evidence in a reply or a disproof may be a short exact phrase, such as a date or a setting, found as whole words.
+MIN_SHORT_QUOTE_CHARS = 8
 
 Confirm = Callable[[str, list[str]], bool]
 
@@ -141,11 +143,18 @@ def normalise(text: str) -> str:
     return re.sub(r"\s+", " ", text).strip().casefold()
 
 
-def quote_status(quote: str, text: str) -> str:
-    """Say whether the quote appears in the source text."""
+def quote_status(quote: str, text: str, allow_short: bool = False) -> str:
+    """Say whether the quote appears in the source text.
+
+    A quote too short to tie a source to a claim is refused, unless allow_short is set: then it must appear
+    as whole words, and the weaker result is short-quote-found.
+    """
     wanted = normalise(quote)
     if len(wanted) < MIN_QUOTE_CHARS:
-        return "quote-too-short"
+        if not allow_short or len(wanted) < MIN_SHORT_QUOTE_CHARS:
+            return "quote-too-short"
+        whole = rf"(?<!\w){re.escape(wanted)}(?!\w)"
+        return "short-quote-found" if re.search(whole, normalise(text)) else "quote-missing"
     if wanted in normalise(text):
         return "quote-found"
     # A PDF breaks words across lines with a hyphen that is not in the word.

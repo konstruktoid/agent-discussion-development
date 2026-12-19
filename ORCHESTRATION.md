@@ -131,6 +131,7 @@ A commit covers the topic directory only, so other staged work is not included. 
 | `quote-missing` | The source was read and the words are not in it. |
 | `quote-too-short` | Fewer than 20 characters. A figure alone matches by accident. |
 | `source-unreadable` | The source could not be fetched or converted. The reason is in `checks.json`. |
+| `short-quote-found` | Only for evidence quoted in a disproof or reply: a phrase of 8 to 19 characters found as whole words. It is weaker than `quote-found`, which needs 20 characters. |
 | `unsourced` | The claim names no source. |
 
 A command is `passed` when it exits 0 and its output contains `expect`, and otherwise `failed`. It is

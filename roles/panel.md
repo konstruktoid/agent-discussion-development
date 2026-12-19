@@ -234,11 +234,13 @@ author conceded: it carries no weight), `contested` (disproved, and defended or 
 `open` (only found unsupported: it keeps its weight, and the check that would settle it is listed).
 `settings-coverage.json`, when present, gives each proposed setting's status per benchmark as the
 positions reported it. A setting any position shows as required by a benchmark is not beyond that
-benchmark: say which claim shows it, and list a dispute under disagreement. `saved-source-checks.json` gives, for each saved source a disproof or a defence quotes,
-whether the quoted words are in it (`quote-found`) or not; a disproof or defence whose quote is
+benchmark: say which claim shows it, and list a dispute under disagreement. `saved-source-checks.json` gives, for each source a disproof or a defence quotes, whether the quoted
+words are in it (`quote-found`), are in it as a short phrase too brief to tie the source to the claim
+(`short-quote-found`, weaker), or are not (`quote-missing`); a disproof or defence whose quote is
 missing is unchecked. You did not write the frame. A claim disproved with checked evidence, and not defended with
 better evidence, carries no weight. Write
-the summary in Markdown, not JSON, under 500 words. Open with the most decision-relevant statement,
+the summary in Markdown, not JSON, under 500 words, between a line `<summary>` and a line
+`</summary>`. Anything outside those lines is discarded, so put no remark about your work before it. Open with the most decision-relevant statement,
 before the first heading. If most of the final positions rest on guessing, say so there.
 
 - `## Where the Evidence Points`: each conclusion with the claim that supports it, such as P2:C3.

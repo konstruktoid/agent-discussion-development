@@ -1723,13 +1723,19 @@ class Ask(Flow):
         if self._frame()["benchmarks"]:
             initial = {m.name: read_json(self.dir / m.name / "initial.json") for m in self.panel}
             files["settings-coverage.json"] = {"settings": settings_coverage(self.panel, initial)}
-        text = self._session(
-            self.panel[1], "summary", self._task("Summary", web=False), files, web=False
-        ).strip()
-        if not text:
-            raise AdviseError("the summary is empty")
-        if text.startswith(("{", "```json")):
-            raise AdviseError("the summary is JSON, and it must be Markdown: repeat the command to ask again")
+        task = self._task("Summary", web=False)
+        reply = self._session(self.panel[1], "summary", task, files, web=False)
+        try:
+            text = extract_summary(reply)
+        except AdviseError as error:
+            print(f"  {self.panel[1].name}: the summary cannot be used ({error}); asking once for a corrected one")
+            repair = (
+                f"{task}\nYour previous summary could not be used: {error}. It is in previous-reply.txt. "
+                "Write it again, corrected, between <summary> and </summary>. Do not research again."
+            )
+            text = extract_summary(
+                self._session(self.panel[1], "summary-repair", repair, {**files, "previous-reply.txt": reply}, False)
+            )
         (self.dir / "summary.md").write_text(text + "\n", encoding="utf-8")
 
     def render(self) -> str:
@@ -1765,6 +1771,19 @@ class Ask(Flow):
         """Write the result and report the cost."""
         (self.dir / "RESULT.md").write_text(self.render(), encoding="utf-8")
         print(f"\nResult: {self.dir / 'RESULT.md'}\n{cost_summary(self.dir / 'state.tsv')}")
+
+
+def extract_summary(reply: str) -> str:
+    """Take the summary from between its tags, so that narration around it never reaches the result."""
+    found = re.findall(r"<summary>(.*?)</summary>", reply, flags=re.DOTALL)
+    if len(found) != 1:
+        raise AdviseError("the reply must hold exactly one <summary>...</summary> block")
+    text = found[0].strip()
+    if not text:
+        raise AdviseError("the summary is empty")
+    if text.startswith(("{", "```json")):
+        raise AdviseError("the summary is JSON, and it must be Markdown")
+    return text
 
 
 def quoted_evidence(evidence: str, directory: Path) -> list[str]:
@@ -1803,7 +1822,7 @@ def url_quote_status(url: str, quote: str) -> str:
         except cc.SourceError:
             _PAGES[url] = None
     text = _PAGES[url]
-    return "source-unreadable" if text is None else cc.quote_status(quote, text)
+    return "source-unreadable" if text is None else cc.quote_status(quote, text, allow_short=True)
 
 
 def saved_source_status(directory: Path, position: str, name: str, quote: str) -> str:
@@ -1813,7 +1832,7 @@ def saved_source_status(directory: Path, position: str, name: str, quote: str) -
         return "no such saved source"
     if not quote:
         return "no quoted words to look for"
-    return cc.quote_status(quote, source.read_text(encoding="utf-8", errors="replace"))
+    return cc.quote_status(quote, source.read_text(encoding="utf-8", errors="replace"), allow_short=True)
 
 
 def saved_source_checks(directory: Path, panel: list[Participant], final: dict[str, dict[str, Any]]) -> list[dict]:
@@ -2021,11 +2040,33 @@ def render_predictions(
             base, before, after = "no median", "settled: " + "; ".join(standing), "no median"
         else:
             given = {m.name: initial[m.name]["base_rates"][key] for m in panel}
-            rates = [rate["rate"] for rate in given.values() if "rate" in rate]
+            usable, notes = [], []
             missing = [Ask.label(m) for m in panel if "rate" not in given[m.name]]
-            base = _spread(rates) if rates else "none found"
-            if rates and missing:
-                base += f"; none found: {', '.join(missing)}"
+            if missing:
+                notes.append(f"none found: {', '.join(missing)}")
+            dropped, still_open, disputed = [], [], []
+            for m in panel:
+                rate = given[m.name]
+                if "rate" not in rate:
+                    continue
+                state = (status or {}).get(f"{Ask.label(m)}:{rate['claim']}", {}).get("status")
+                if state == "withdrawn":
+                    dropped.append(Ask.label(m))
+                    continue
+                usable.append(rate["rate"])
+                if state == "open":
+                    still_open.append(Ask.label(m))
+                elif state == "contested":
+                    disputed.append(Ask.label(m))
+            if dropped:
+                notes.append(f"withdrawn claim, left out: {', '.join(dropped)}")
+            if still_open:
+                notes.append(f"claim still open: {', '.join(still_open)}")
+            if disputed:
+                notes.append(f"claim in dispute: {', '.join(disputed)}")
+            base = "; ".join(([_spread(usable)] if usable else []) + notes) or "none found"
+            if not usable and missing and len(missing) == len(panel):
+                base = "none found"
             before = _spread([initial[m.name]["probabilities"][key] for m in panel])
             after = _spread([final[m.name]["probabilities"][key] for m in panel])
         cells = (
@@ -2047,7 +2088,9 @@ def render_predictions(
         cells = []
         for m in panel:
             rate = initial[m.name]["base_rates"][key]
-            base = f"{rate['rate']:.2f} ({Ask.label(m)}:{rate['claim']})" if "rate" in rate else "none found"
+            state = (status or {}).get(f"{Ask.label(m)}:{rate.get('claim')}", {}).get("status")
+            flag = f", {state}" if state else ""
+            base = f"{rate['rate']:.2f} ({Ask.label(m)}:{rate['claim']}{flag})" if "rate" in rate else "none found"
             cells.append(
                 f"base {base}, "
                 f"{initial[m.name]['probabilities'][key]:.2f} to {final[m.name]['probabilities'][key]:.2f}"

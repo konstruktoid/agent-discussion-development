@@ -359,5 +359,22 @@ class SandboxTest(unittest.TestCase):
             self.assertEqual(run("sh", "-c", "cat /proc/self/environ", expect="hunter2")["status"], "failed")
 
 
+class ShortQuoteTest(unittest.TestCase):
+    TEXT = "Rule RHEL-09-212040 requires page_poison=1 and was released 2024-07-17 by DISA."
+
+    def test_a_short_phrase_found_as_whole_words_is_weaker_than_a_quote(self):
+        self.assertEqual(cc.quote_status("page_poison=1", self.TEXT), "quote-too-short")
+        self.assertEqual(cc.quote_status("page_poison=1", self.TEXT, allow_short=True), "short-quote-found")
+        self.assertEqual(cc.quote_status("2024-07-17", self.TEXT, allow_short=True), "short-quote-found")
+        self.assertEqual(cc.quote_status("page_poison=2", self.TEXT, allow_short=True), "quote-missing")
+
+    def test_a_short_phrase_inside_a_longer_word_does_not_count(self):
+        self.assertEqual(cc.quote_status("poison=1", "page_poison=10 here", allow_short=True), "quote-missing")
+        self.assertEqual(cc.quote_status("age_poison", "page_poison=1", allow_short=True), "quote-missing")
+
+    def test_a_bare_figure_stays_too_short_even_when_short_quotes_are_allowed(self):
+        self.assertEqual(cc.quote_status("9.6%", "only 9.6% of them", allow_short=True), "quote-too-short")
+
+
 if __name__ == "__main__":
     unittest.main()

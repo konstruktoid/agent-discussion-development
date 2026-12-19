@@ -682,6 +682,14 @@ def _cell(text: Any) -> str:
     return re.sub(r"\s+", " ", str(text)).replace("|", "\\|").strip()
 
 
+def _after(text: Any) -> str:
+    """A model's sentence continued mid-sentence: lower-case a capital that starts an ordinary word."""
+    text = _cell(text)
+    if len(text) > 1 and text[0].isupper() and text[1].islower():
+        return text[0].lower() + text[1:]
+    return text
+
+
 def load_reviews(topic_dir: Path) -> dict[str, dict[str, Any]]:
     """Return every finding from both reviews, by identifier."""
     reviews = [read_json(topic_dir / f"review-{slot}.json") for slot in "ab"]
@@ -1573,8 +1581,6 @@ def quoted_evidence(evidence: str, directory: Path) -> list[str]:
         else:
             status = cc.quote_status(quote, source.read_text(encoding="utf-8", errors="replace"))
         lines.append(f"  - positions/{position}/sources/{name} ({status})")
-        if quote:
-            lines.append(f"    > {_cell(quote)}")
     return lines or ["  - No checked claim or saved source cited: model judgement."]
 
 
@@ -1596,8 +1602,8 @@ def render_disproof(
             conceded += bool(answer and answer["verdict"] == "concede")
             entries += [
                 f"### {item['claim']}, disproved by {Ask.label(member)}", "",
-                f"- **Disproof:** I disagree because {_cell(item['because'])} Instead: {_cell(item['instead'])} "
-                f"The risk in that approach is {_cell(item['risk'])}",
+                f"- **Disproof:** I disagree because {_after(item['because'])} Instead: {_cell(item['instead'])} "
+                f"The risk in that approach is {_after(item['risk'])}",
                 f"- **Evidence:** {_cell(item['evidence'])}",
                 *quoted_evidence(item["evidence"], directory),
             ]  # fmt: skip

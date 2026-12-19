@@ -652,6 +652,19 @@ class SummaryTest(unittest.TestCase):
             self.assertFalse((Path(temporary) / "summary.md").exists())
 
 
+class SentenceTest(unittest.TestCase):
+    def test_a_capital_that_starts_an_ordinary_word_is_lowered_mid_sentence(self):
+        for text, expected in (
+            ("The source is a draft.", "the source is a draft."),
+            ("CRA applies in 2027.", "CRA applies in 2027."),
+            ("P2:C1 is narrower.", "P2:C1 is narrower."),
+            ("a", "a"),
+            ("", ""),
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(advise._after(text), expected)
+
+
 class QuotedEvidenceTest(unittest.TestCase):
     def test_cited_claims_and_saved_sources_are_quoted_and_looked_up(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -673,8 +686,8 @@ class QuotedEvidenceTest(unittest.TestCase):
                 "  - P2:C1 (Certain, quote-found, command none): Landlock is on by default.",
                 "    > The kernel enabled Landlock by default",
                 "  - positions/P2/sources/ab12.txt (quote-missing)",
-                "    > kernel removed Landlock entirely",
             ])  # fmt: skip
+            self.assertNotIn("kernel removed Landlock entirely", "\n".join(lines[3:]))
             self.assertIn("no such saved source", advise.quoted_evidence("positions/P2/sources/zz.txt: “x”", root)[0])
             self.assertIn("model judgement", advise.quoted_evidence("I think so.", root)[0])
 
@@ -867,7 +880,7 @@ class AskFlowTest(unittest.TestCase):
         self.assertIn("the claim's author conceded 0", result)
         entry = (
             "### P1:C1, disproved by P2\n\n"
-            "- **Disproof:** I disagree because Too broad. Instead: Narrower. The risk in that approach is Overreach.\n"
+            "- **Disproof:** I disagree because too broad. Instead: Narrower. The risk in that approach is overreach.\n"
             "- **Evidence:** P2:C1\n"
             "  - P2:C1 (Unsourced, unsourced, command none): x\n"
             "- **Reply (defend):** Too narrow.\n"

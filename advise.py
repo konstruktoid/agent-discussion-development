@@ -696,14 +696,6 @@ def _cell(text: Any) -> str:
     return re.sub(r"\s+", " ", str(text)).replace("|", "\\|").strip()
 
 
-def _after(text: Any) -> str:
-    """A model's sentence continued mid-sentence: lower-case a capital that starts an ordinary word."""
-    text = _cell(text)
-    if len(text) > 1 and text[0].isupper() and text[1].islower():
-        return text[0].lower() + text[1:]
-    return text
-
-
 def load_reviews(topic_dir: Path) -> dict[str, dict[str, Any]]:
     """Return every finding from both reviews, by identifier."""
     reviews = [read_json(topic_dir / f"review-{slot}.json") for slot in "ab"]
@@ -1616,8 +1608,9 @@ def render_disproof(
             conceded += bool(answer and answer["verdict"] == "concede")
             entries += [
                 f"### {item['claim']}, disproved by {Ask.label(member)}", "",
-                f"- **Disproof:** I disagree because {_after(item['because'])} Instead: {_cell(item['instead'])} "
-                f"The risk in that approach is {_after(item['risk'])}",
+                f"- **Because:** {_cell(item['because'])}",
+                f"- **Instead:** {_cell(item['instead'])}",
+                f"- **Risk:** {_cell(item['risk'])}",
                 f"- **Evidence:** {_cell(item['evidence'])}",
                 *quoted_evidence(item["evidence"], directory),
             ]  # fmt: skip
@@ -1644,6 +1637,25 @@ def _spread(values: list[float]) -> str:
     return f"{statistics.median(values):.2f} ({min(values):.2f} to {max(values):.2f})"
 
 
+def settlement_reports(
+    key: str, panel: list[Participant], initial: dict[str, dict[str, Any]], final: dict[str, dict[str, Any]]
+) -> tuple[list[str], list[str]]:
+    """Split the models' reports that a prediction is settled into standing and withdrawn ones."""
+    standing, withdrawn = [], []
+    for member in panel:
+        flag = (initial[member.name].get("resolved") or {}).get(key)
+        if not flag:
+            continue
+        cited = f"{Ask.label(member)}:{flag['claim']}"
+        text = f"{flag['answer']} per {cited}"
+        conceded = any(
+            reply["claim"] == cited and reply["verdict"] == "concede"
+            for reply in final[member.name].get("replies", [])
+        )
+        (withdrawn if conceded else standing).append(text)
+    return standing, withdrawn
+
+
 def render_predictions(
     predictions: list[dict[str, Any]],
     panel: list[Participant],
@@ -1654,25 +1666,37 @@ def render_predictions(
     """Tabulate each prediction: base rates, and probabilities before and after the disprove pass."""
     lines = [
         "## Predictions", "",
-        "Median across the panel, with the range in brackets. Each model found its own base rate.", "",
+        "Median across the panel, with the range in brackets. Each model found its own base rate. "
+        "A prediction a model reports as already settled has no median, because what happened is not "
+        "forecast; the report is the model's, and the cited claim is in the evidence check.", "",
         "| ID | Prediction | Resolves | Resolution source | Comparison class | Base rates | Before | After |",
         "|---|---|---|---|---|---|---|---|",
     ]  # fmt: skip
+    withdrawn_notes = []
     for item in predictions:
         key = item["id"]
-        given = {m.name: initial[m.name]["base_rates"][key] for m in panel}
-        rates = [rate["rate"] for rate in given.values() if "rate" in rate]
-        missing = [Ask.label(m) for m in panel if "rate" not in given[m.name]]
-        base = _spread(rates) if rates else "none found"
-        if rates and missing:
-            base += f"; none found: {', '.join(missing)}"
-        before = [initial[m.name]["probabilities"][key] for m in panel]
-        after = [final[m.name]["probabilities"][key] for m in panel]
+        standing, withdrawn = settlement_reports(key, panel, initial, final)
+        withdrawn_notes += [f"- **{key}:** {text}, which its model conceded." for text in withdrawn]
+        if standing:
+            base, before, after = "no median", "settled: " + "; ".join(standing), "no median"
+        else:
+            given = {m.name: initial[m.name]["base_rates"][key] for m in panel}
+            rates = [rate["rate"] for rate in given.values() if "rate" in rate]
+            missing = [Ask.label(m) for m in panel if "rate" not in given[m.name]]
+            base = _spread(rates) if rates else "none found"
+            if rates and missing:
+                base += f"; none found: {', '.join(missing)}"
+            before = _spread([initial[m.name]["probabilities"][key] for m in panel])
+            after = _spread([final[m.name]["probabilities"][key] for m in panel])
         cells = (
             key, item["question"], item["date"], item["resolution_source"], item["comparison_class"],
-            base, _spread(before), _spread(after),
+            base, before, after,
         )  # fmt: skip
         lines.append("| " + " | ".join(_cell(cell) for cell in cells) + " |")
+    if withdrawn_notes:
+        lines += [
+            "", "A report that a prediction was settled was withdrawn, so its medians stand:", "", *withdrawn_notes,
+        ]  # fmt: skip
     lines += [
         "", "Each model: base rate and its claim, then the probability before and after.", "",
         "| ID | " + " | ".join(_cell(spec) for spec in specs) + " |",
@@ -1689,19 +1713,6 @@ def render_predictions(
                 f"{initial[m.name]['probabilities'][key]:.2f} to {final[m.name]['probabilities'][key]:.2f}"
             )
         lines.append(f"| {key} | " + " | ".join(cells) + " |")
-    settled = [
-        f"- **{item['id']}:** {Ask.label(m)} says it already resolved {flag['answer']} "
-        f"({Ask.label(m)}:{flag['claim']})."
-        for item in predictions
-        for m in panel
-        if (flag := (initial[m.name].get("resolved") or {}).get(item["id"]))
-    ]
-    if settled:
-        lines += [
-            "", "### Already Resolved", "",
-            "A model found these settled before the run, so their probabilities measure nothing. "
-            "Check the cited claim in the evidence check below.", "", *settled,
-        ]  # fmt: skip
     return [*lines, ""]
 
 

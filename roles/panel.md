@@ -31,6 +31,9 @@ Read `QUESTION.md`. Propose how the question should be broken down:
 - A prediction is a yes-or-no question with a date after today and a resolution source that a
   person without your context could check on that date. "Will security improve" cannot be resolved;
   "Will kernel.org list a 7.x release with Landlock ABI version 8 by 2027-06-30" can.
+- Check that each prediction is still open before you propose it. Search its resolution source: if
+  the event has already happened or can no longer happen, leave the prediction out or ask something
+  that is still open. A prediction whose answer is already published measures nothing.
 - Name a comparison class for each prediction, not a base rate: each model finds its own rate, so
   that no single number anchors them all.
 - Spread the predictions across the sub-questions. Avoid predictions that are near-certain either way.

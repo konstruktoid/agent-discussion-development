@@ -607,6 +607,31 @@ class PositionTest(unittest.TestCase):
             with self.subTest(bad=bad), self.assertRaises(advise.AdviseError):
                 advise.validate_base_rates({"base_rates": {"F1": bad}}, ["F1"], self.CLAIMS, "p1")
 
+    def test_a_settled_prediction_has_no_median_unless_its_claim_was_conceded(self):
+        panel = [advise.Participant("p1", "claude", "opus"), advise.Participant("p2", "copilot", "gpt-6")]
+        prediction = {
+            "id": "F1", "question": "Q?", "date": "2099-01-01", "resolution_source": "s", "comparison_class": "c",
+        }  # fmt: skip
+        base = {"rate": 0.2, "claim": "C1"}
+        initial = {
+            "p1": {
+                "base_rates": {"F1": base}, "probabilities": {"F1": 0.1},
+                "resolved": {"F1": {"answer": "yes", "claim": "C2"}},
+            },
+            "p2": {"base_rates": {"F1": base}, "probabilities": {"F1": 0.9}, "resolved": {}},
+        }  # fmt: skip
+        final = {m.name: {"probabilities": initial[m.name]["probabilities"], "replies": []} for m in panel}
+        text = "\n".join(advise.render_predictions([prediction], panel, ["a", "b"], initial, final))
+        self.assertIn("| no median | settled: yes per P1:C2 | no median |", text)
+        self.assertNotIn("withdrawn", text)
+        final["p1"]["replies"] = [{"claim": "P1:C2", "verdict": "concede", "reason": "Fair."}]
+        text = "\n".join(advise.render_predictions([prediction], panel, ["a", "b"], initial, final))
+        self.assertIn("| 0.20 (0.20 to 0.20) | 0.50 (0.10 to 0.90) | 0.50 (0.10 to 0.90) |", text)
+        self.assertIn("- **F1:** yes per P1:C2, which its model conceded.", text)
+        final["p1"]["replies"] = [{"claim": "P1:C2", "verdict": "defend", "reason": "No.", "evidence": "P1:C1"}]
+        text = "\n".join(advise.render_predictions([prediction], panel, ["a", "b"], initial, final))
+        self.assertIn("settled: yes per P1:C2", text)
+
     def test_none_found_stays_out_of_the_median(self):
         panel = [advise.Participant("p1", "claude", "opus"), advise.Participant("p2", "copilot", "gpt-6"),
                  advise.Participant("p3", "copilot", "gemini-3")]  # fmt: skip
@@ -686,19 +711,6 @@ class SummaryTest(unittest.TestCase):
                 with self.assertRaisesRegex(advise.AdviseError, "must be Markdown"):
                     ask.summary()
             self.assertFalse((Path(temporary) / "summary.md").exists())
-
-
-class SentenceTest(unittest.TestCase):
-    def test_a_capital_that_starts_an_ordinary_word_is_lowered_mid_sentence(self):
-        for text, expected in (
-            ("The source is a draft.", "the source is a draft."),
-            ("CRA applies in 2027.", "CRA applies in 2027."),
-            ("P2:C1 is narrower.", "P2:C1 is narrower."),
-            ("a", "a"),
-            ("", ""),
-        ):
-            with self.subTest(text=text):
-                self.assertEqual(advise._after(text), expected)
 
 
 class QuotedEvidenceTest(unittest.TestCase):
@@ -916,12 +928,16 @@ class AskFlowTest(unittest.TestCase):
         self.assertIn("base 0.05 (P1:C2), 0.10 to 0.40 | base 0.10 (P2:C2), 0.20 to 0.40", result)
         self.assertIn("> Doubt held by p1.", result)
         self.assertIn("> Doubt held by p3.", result)
-        self.assertIn("- **F2:** P1 says it already resolved no (P1:C2).", result)
+        self.assertIn("| F2 | Will thing 1 happen? |", result)
+        self.assertIn("| no median | settled: no per P1:C2 | no median |", result)
+        self.assertNotIn("Already Resolved", result)
         self.assertIn("2 of 6 attempts to disprove", result)
         self.assertIn("the claim's author conceded 0", result)
         entry = (
             "### P1:C1, disproved by P2\n\n"
-            "- **Disproof:** I disagree because too broad. Instead: Narrower. The risk in that approach is overreach.\n"
+            "- **Because:** Too broad.\n"
+            "- **Instead:** Narrower.\n"
+            "- **Risk:** Overreach.\n"
             "- **Evidence:** P2:C1\n"
             "  - P2:C1 (Unsourced, unsourced, command none): x\n"
             "- **Reply (defend):** Too narrow.\n"

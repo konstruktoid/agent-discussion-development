@@ -814,6 +814,13 @@ def render(topic_dir: Path) -> str:
 # Phases
 
 
+def command_mode_note() -> str:
+    """Say how approved commands will run, before the check starts."""
+    if cc.sandbox_available():
+        return "commands run without asking, in a bubblewrap sandbox: read-only files, no network, no environment"
+    return "bubblewrap is not usable here, so each command asks for approval and runs as you without a sandbox"
+
+
 def confirm_command(claim_id: str, argv: list[str]) -> bool:
     """Ask a person to approve one command. Without a terminal, refuse."""
     # JSON escapes control characters, so a command cannot redraw the terminal.
@@ -1030,6 +1037,7 @@ class Run(Flow):
     def check(self) -> None:
         """Check the evidence without a model."""
         print("check: fetching sources and looking for each quote")
+        print(f"check: {command_mode_note()}")
         validate_draft(self.dir)
         report = cc.check_claims(self.dir, self.context, confirm_command)
         found = cc.problems(cc.load_claims(self.dir / "claims.json"), report)
@@ -1423,6 +1431,7 @@ class Ask(Flow):
 
     def check(self) -> None:
         """Check every model's evidence without a model."""
+        print(f"check: {command_mode_note()}")
         for member in self.panel:
             folder = self.dir / member.name
             print(f"check: {self.label(member)}: fetching sources and looking for each quote")

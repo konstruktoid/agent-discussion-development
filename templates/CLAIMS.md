@@ -42,6 +42,6 @@ structure.
 
 A claim with neither `source` nor `check` must be `Unsourced`. Prefer `check` whenever a command can
 settle the claim, and above all for a load-bearing claim marked `Likely` or `Guessing`: that is the
-claim the reader most needs a way to verify. A person approves each command before it runs, so write
-one that a reader can judge at a glance and that changes nothing outside a container or a temporary
-directory.
+claim the reader most needs a way to verify. Each command runs in a sandbox with a read-only copy of the context, no network, and no
+environment, or after a person approves it, so write one that a reader can judge at a glance and
+that needs neither the network nor a file outside the context.

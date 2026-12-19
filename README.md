@@ -19,7 +19,7 @@ reviewers have read blind.
 |------|---------|--------|
 | 1. Frame | The first model, with web access | `frame.json`: whether the question's premise holds, 3 to 5 sub-questions and, for a forecast, 5 to 10 yes-or-no predictions, each with a date, a resolution source, and a comparison class. You accept it or edit it. |
 | 2. Independent | Each model alone, with web access, no shell | `pN/position.md`, `pN/claims.json`, and `pN/initial.json` with a probability and the model's own base rate per prediction, the base rate backed by one of its claims that has a source or a command, or `none_found` with a reason, and any prediction it found already settled. Every position has at least one load-bearing claim. No model sees another's work. |
-| 3. Check | Script, and you approve each command | `pN/checks.json` and the saved sources. |
+| 3. Check | Script; each command runs in a sandbox without asking, or asks you if bubblewrap is not usable | `pN/checks.json` and the saved sources. |
 | 4. Disprove | Each model, once, no web access | `pN/disproof.json`: a verdict on every load-bearing claim of the other positions, either `stands` or `disproved` as "I disagree because, instead, the risk is" with evidence. Positions are labelled `P1`, `P2`, not by model. |
 | 5. Reply | Each model, once, no web access | `pN/final.json`: `concede` or `defend` with evidence for each disproof of its own claims, if any, then, after reading every position and disproof, the final position and probabilities, what changed its mind, and what it still disputes. |
 | 6. Summary | The second model, no web access | `summary.md`, written from the final positions, their claims, the check results, the disproofs, and the check result of each saved source a disproof or defence quotes. It opens with the most decision-relevant statement and backs each conclusion with a claim, not a head count. The model that wrote the frame does not write the summary. |
@@ -53,7 +53,7 @@ what the positions rest on; the predictions themselves are settled only when the
 |------|---------|--------|
 | 1. Criteria | You | `CRITERIA.md`: the question, the decision, the constraints, and the pass criteria. |
 | 2. Draft | Author, web access, no shell | `draft.md` and `claims.json`. |
-| 3. Check | Script, and you approve each command | `checks.json` and the saved sources. |
+| 3. Check | Script; each command runs in a sandbox without asking, or asks you if bubblewrap is not usable | `checks.json` and the saved sources. |
 | 4. Review | Two reviewers, no shell, no web access | `review-a.json` and `review-b.json`, at most five findings each. |
 | 5. Revise | Author | Corrected draft, and `response.json` with one answer per finding. |
 | 6. Check | Script | The same check on the corrected claims. |
@@ -86,7 +86,7 @@ models; none measures open-ended suggestions.
 | Path | Role |
 |------|------|
 | `advise.py` | Runs both flows and records decisions. Python 3.11 or later, standard library only. |
-| `check_claims.py` | Fetches sources, finds quotes, and runs approved commands. |
+| `check_claims.py` | Fetches sources, finds quotes, and runs commands in a sandbox or after approval. |
 | `roles/` | What the panel, the author, and the reviewers are told. |
 | `templates/` | The criteria, the claims file, and the advisory structure. |
 | `instructions/written_language_instructions.md` | Writing standards for every model. |

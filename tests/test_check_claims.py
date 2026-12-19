@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import shutil
 import socket
 import sys
 import tempfile
@@ -217,6 +218,9 @@ class CheckTest(unittest.TestCase):
         self.topic.mkdir()
         self.context.mkdir()
         (self.context / "notes.txt").write_text("See the words that are in the source.")
+        patch = mock.patch.object(cc, "sandbox_available", return_value=False)
+        patch.start()
+        self.addCleanup(patch.stop)
 
     def check(self, *claims, approve=False):
         (self.topic / "claims.json").write_text(json.dumps({"claims": claims}))
@@ -280,6 +284,69 @@ class CheckTest(unittest.TestCase):
                 "C1 (load-bearing): command not-run",
             ],
         )
+
+
+class SandboxTest(unittest.TestCase):
+    def test_the_command_is_wrapped_with_no_network_no_environment_and_a_read_only_context(self):
+        wrapped = cc.sandbox_argv(Path("/ctx"), ["cat", "f.txt"])
+        self.assertEqual(wrapped[0], "bwrap")
+        for flag in ("--unshare-all", "--clearenv", "--die-with-parent", "--new-session"):
+            self.assertIn(flag, wrapped)
+        self.assertNotIn("--share-net", wrapped)
+        self.assertIn(["--ro-bind", "/ctx", "/work"], [wrapped[i : i + 3] for i in range(len(wrapped) - 2)])
+        self.assertEqual(wrapped[wrapped.index("--") + 1 :], ["cat", "f.txt"])
+        for home in ("/home", "/root", "/run", "/var"):
+            self.assertNotIn(home, wrapped)
+
+    def test_a_sandboxed_command_runs_without_asking(self):
+        asked = []
+        with mock.patch("subprocess.run") as run:
+            run.return_value = mock.Mock(returncode=0, stdout=b"ok", stderr=b"")
+            result = cc.run_check("C1", {"argv": ["cat", "f"], "expect": "ok"}, Path("/ctx"), asked.append, True)
+        self.assertEqual(asked, [])
+        self.assertEqual((result["status"], result["approval"]), ("passed", "sandbox"))
+        self.assertEqual(run.call_args.args[0][0], "bwrap")
+
+    def test_an_unsandboxed_command_still_asks(self):
+        asked = []
+        with mock.patch("subprocess.run") as run:
+            result = cc.run_check("C1", {"argv": ["cat", "f"]}, Path("/ctx"), lambda *a: asked.append(a) or False)
+        self.assertEqual(result, {"status": "not-run"})
+        self.assertEqual(len(asked), 1)
+        run.assert_not_called()
+
+    def test_without_bwrap_the_sandbox_is_unavailable(self):
+        cc.sandbox_available.cache_clear()
+        self.addCleanup(cc.sandbox_available.cache_clear)
+        with mock.patch("shutil.which", return_value=None):
+            self.assertFalse(cc.sandbox_available())
+
+    @unittest.skipUnless(shutil.which("bwrap"), "bubblewrap is not installed")
+    def test_the_real_sandbox_reads_the_context_and_refuses_writes_the_network_and_secrets(self):
+        cc.sandbox_available.cache_clear()
+        self.addCleanup(cc.sandbox_available.cache_clear)
+        if not cc.sandbox_available():
+            self.skipTest("bubblewrap cannot create namespaces here")
+        with tempfile.TemporaryDirectory() as temporary:
+            context = Path(temporary)
+            (context / "f.txt").write_text("hello")
+
+            def run(*argv, **extra):
+                return cc.run_check("C1", {"argv": list(argv), **extra}, context, None, True)
+
+            self.assertEqual(run("cat", "f.txt", expect="hello")["status"], "passed")
+            self.assertEqual(run("touch", "f.txt")["status"], "failed")
+            self.assertEqual(run("touch", "/usr/x")["status"], "failed")
+            self.assertEqual(run("ls", "/home")["status"], "failed")
+            with mock.patch.dict("os.environ", {"SECRET_TOKEN": "hunter2"}):
+                result = run("env")
+            self.assertNotIn("hunter2", result["output"])
+            python = "/usr/bin/python3"
+            if Path(python).exists():
+                connect = "import socket; socket.create_connection(('1.1.1.1', 53), 3)"
+                self.assertEqual(run(python, "-c", "print('up')", expect="up")["status"], "passed")
+                self.assertEqual(run(python, "-c", connect)["status"], "failed")
+            self.assertEqual(run("sh", "-c", "cat /proc/self/environ", expect="hunter2")["status"], "failed")
 
 
 if __name__ == "__main__":

@@ -8,6 +8,7 @@ decide whether a quote supports its claim. That is the reviewers' job.
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import html.parser
 import http.client
@@ -37,6 +38,9 @@ OUTPUT_TAIL = 2_000
 MIN_QUOTE_CHARS = 20
 
 Confirm = Callable[[str, list[str]], bool]
+
+# What a sandboxed command can read; the home directory, /run, /var and the environment are not here.
+SANDBOX_READABLE = ("/usr", "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/etc", "/sys")
 
 
 class ClaimError(ValueError):
@@ -336,16 +340,48 @@ def read_file_source(location: str, context: Path | None) -> str:
     return body.decode("utf-8", errors="replace")
 
 
+def sandbox_argv(cwd: Path, argv: list[str]) -> list[str]:
+    """Wrap a command in bubblewrap: read-only files, no network, no host environment, no processes."""
+    wrapped = [
+        "bwrap", "--unshare-all", "--die-with-parent", "--new-session", "--clearenv",
+        "--setenv", "PATH", "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
+        "--setenv", "HOME", "/tmp", "--setenv", "LANG", "C.UTF-8",
+    ]  # fmt: skip
+    for root in SANDBOX_READABLE:
+        wrapped += ["--ro-bind-try", root, root]
+    wrapped += [
+        "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp",
+        "--ro-bind", str(cwd), "/work", "--chdir", "/work", "--", *argv,
+    ]  # fmt: skip
+    return wrapped
+
+
+@functools.cache
+def sandbox_available() -> bool:
+    """Whether bubblewrap runs here, which an unprivileged-namespace restriction can prevent."""
+    if not shutil.which("bwrap"):
+        return False
+    with tempfile.TemporaryDirectory(prefix="claim-sandbox-") as scratch:
+        try:
+            done = subprocess.run(
+                sandbox_argv(Path(scratch), ["true"]), capture_output=True, timeout=30, check=False
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            return False
+    return done.returncode == 0
+
+
 def run_check(
-    claim_id: str, check: dict[str, Any], cwd: Path, confirm: Confirm
+    claim_id: str, check: dict[str, Any], cwd: Path, confirm: Confirm, sandboxed: bool = False
 ) -> dict[str, Any]:
-    """Run one command, without a shell, if a person approves it."""
+    """Run one command, without a shell: in a sandbox without asking, otherwise if a person approves it."""
     argv = check["argv"]
-    if not confirm(claim_id, argv):
+    if not sandboxed and not confirm(claim_id, argv):
         return {"status": "not-run"}
+    approval = "sandbox" if sandboxed else "person"
     try:
         done = subprocess.run(
-            argv,
+            sandbox_argv(cwd, argv) if sandboxed else argv,
             cwd=cwd,
             stdin=subprocess.DEVNULL,
             capture_output=True,
@@ -353,11 +389,12 @@ def run_check(
             check=False,
         )
     except (OSError, ValueError, subprocess.TimeoutExpired) as error:
-        return {"status": "failed", "output": str(error)[-OUTPUT_TAIL:]}
+        return {"status": "failed", "approval": approval, "output": str(error)[-OUTPUT_TAIL:]}
     output = (done.stdout + done.stderr).decode("utf-8", "replace")
     passed = done.returncode == 0 and check.get("expect", "") in output
     return {
         "status": "passed" if passed else "failed",
+        "approval": approval,
         "exit_code": done.returncode,
         "output": output[-OUTPUT_TAIL:],
     }
@@ -411,7 +448,7 @@ def check_claims(
         if check := claim.get("check"):
             with tempfile.TemporaryDirectory(prefix="claim-check-") as scratch:
                 result["command"] = run_check(
-                    claim["id"], check, context or Path(scratch), confirm
+                    claim["id"], check, context or Path(scratch), confirm, sandbox_available()
                 )
         results[claim["id"]] = result
 

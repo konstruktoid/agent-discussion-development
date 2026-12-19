@@ -40,7 +40,7 @@ The frame is shown in the terminal. Type `a` to accept it, `e` to edit `frame.js
 |-----------------|---------|
 | `--second-reviewer INTERFACE:MODEL` | Required, or set `ADVICE_SECOND_REVIEWER`. Choose a strong model from another family. `auto` is refused, because a router can change the model between calls. |
 | `--author-model MODEL` | Used by the author and the first reviewer. Default `CLAUDE_MODEL`, then `opus`. |
-| `--context DIR` | The directory the advice is about. The author can read it, `file` sources resolve inside it, and approved commands run in it. |
+| `--context DIR` | The directory the advice is about. The author can read it, `file` sources resolve inside it, and commands run with it as their read-only working directory. |
 | `--max-lookups N` | Web lookups the author is told to stay under. Default 20. An instruction, not a limit. |
 | `--max-usd N` | Spending limit for each Claude Code session, enforced by Claude Code. Default 5. |
 | `--no-commit` | Leaves the files uncommitted. |
@@ -75,9 +75,15 @@ other wrote. A page that carried instructions could therefore reach two sessions
 commands. Here the only session that reads the web cannot run anything, and the sessions that read
 its output can only answer.
 
-Commands come from `claims.json`, which a model wrote after reading the web. Each is shown as its
-argument list and runs only after you type `yes`. Without a terminal, none runs. Approval is the
-whole protection: an approved command runs as you, with your environment, in the context directory.
+Commands come from `claims.json`, which a model wrote after reading the web. On Linux with
+bubblewrap (`bwrap`) each runs without asking, with no shell, in a sandbox: the system directories
+and `/etc` and `/sys` read-only, the context directory read-only at `/work`, an empty writable `/tmp`
+that is lost afterwards, no network, no home directory, no environment variables, no other processes,
+and a 600 second limit. The script probes `bwrap` first. If it cannot create namespaces, which some
+distributions restrict, each command is shown as its argument list and runs only after you type
+`yes`, as you, with your environment, and without a terminal none runs. In both cases `checks.json`
+records `approval` as `sandbox` or `person`. A command that needs the network or a file outside the
+context fails in the sandbox; a URL source is the way to check a web page.
 
 The number of refused tool calls is recorded per session and printed as a warning when it is not
 zero. In the earlier format the analyst's research was refused for a whole run before anyone noticed.
@@ -125,7 +131,7 @@ A commit covers the topic directory only, so other staged work is not included.
 | `unsourced` | The claim names no source. |
 
 A command is `passed` when it exits 0 and its output contains `expect`, and otherwise `failed`. It is
-`not-run` when you did not approve it.
+`not-run` when it needed approval and you did not give it.
 
 `check` is worth repeating before acting on old advice. arXiv:2603.12123 reported a significant
 advantage in its first version, and its second version, dated 2026-10-01, withdrew it. An unversioned

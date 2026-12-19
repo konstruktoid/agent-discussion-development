@@ -6,6 +6,7 @@
     "check",
     "disprove",
     "reply",
-    "summary"
+    "summary",
+    "result"
   ]
 }

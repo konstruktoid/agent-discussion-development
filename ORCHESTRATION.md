@@ -28,7 +28,7 @@ Each interface must already be signed in. The script does not handle credentials
 
 | Option of `ask` | Meaning |
 |-----------------|---------|
-| `--with INTERFACE:MODEL` | A panel member. 2 to 4, all different. The first also writes the frame and the summary. `auto` is refused. |
+| `--with INTERFACE:MODEL` | A panel member. 2 to 4, all different. The first also writes the frame, and the second the summary. `auto` is refused. |
 | `--output forecast\|suggestion\|both` | Default `both`. |
 | `--context DIR` | Readable by every model. It must not contain `advice/`, or the models could read each other's positions. |
 | `--max-lookups N`, `--max-usd N`, `--no-commit` | As for `run`. `--max-usd` applies to each Claude Code session; Copilot sessions have no enforced limit. |
@@ -58,7 +58,7 @@ about each command both times, because the claims can change in between.
 | Author | Search and fetch the web, read the topic and context directories, write the files named for the phase | Run commands, write `checks.json` or a review, use MCP servers |
 | Reviewer | Read a temporary copy of the criteria, draft, claims, checks, and sources | Run commands, use the web, write files, see the other review |
 | Panel member, frame and research | Search and fetch the web, read a temporary copy of the question and frame, read the context directory | Run commands, write files, see another member's work |
-| Panel member, disprove pass and summary | Read a temporary copy of the positions, checks, and sources, read the context directory | Run commands, use the web, write files |
+| Panel member, disprove, reply, and summary | Read a temporary copy of the positions, checks, and sources, read the context directory | Run commands, use the web, write files |
 
 Panel members reply with JSON, and the script writes their files after validating them. For Copilot
 research, web search is served by the built-in GitHub MCP server, so that server stays on and the
@@ -87,10 +87,10 @@ In a question's directory:
 |------|------------|-----------|
 | `ask.json` | Script: the question, the output, and the panel | Yes |
 | `frame.json` | First model, then you | Yes |
-| `pN/position.md`, `pN/claims.json`, `pN/initial.json`, `pN/final.json` | Script, from member N's replies | Yes |
+| `pN/position.md`, `pN/claims.json`, `pN/initial.json`, `pN/disproof.json`, `pN/final.json` | Script, from member N's replies | Yes |
 | `pN/checks.json` | Script | Yes |
 | `pN/sources/` | Script | No |
-| `summary.md` | First model | Yes |
+| `summary.md` | Second model | Yes |
 | `RESULT.md` | Script | Yes |
 | `progress.json`, `state.tsv` | Script | Yes |
 | `.logs/` | Script. Full transcripts, mode 0700. | No |
@@ -148,8 +148,9 @@ It is an estimate: included credits and plan discounts are not considered.
 - A page that needs a browser, a sign-in, or JavaScript is `source-unreadable` or `quote-missing`.
 - Copilot's path restriction allows the system temporary directory by default. Only one session's copy
   exists there at a time, and sessions run one after another.
-- A reply that does not match the expected structure stops the run. Its transcript is in `.logs/`, and
-  repeating the run repeats that session.
+- A reply that does not match the expected structure stops `run`. In `ask`, the model is asked once,
+  without web access, for a corrected reply, and a second failure stops the run. Transcripts are in
+  `.logs/`, and repeating the run repeats the failed session.
 - The script guesses a model's family from its name, and warns when two look alike or one is unknown.
   It refuses only an identical one.
 - The disprove pass labels positions `P1`, `P2`, but a model may recognise its own style or another's.

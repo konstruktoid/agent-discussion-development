@@ -1,8 +1,8 @@
 # Agent Discussion Development
 
 Put an open question to several models. Each researches it alone, the evidence is checked, each
-tries once to disprove the others' load-bearing claims, and you get a forecast, a suggestion, or
-both, with the disagreement left visible.
+tries once to disprove the others' load-bearing claims, each answers the disproofs of its own claims
+once, and you get a forecast, a suggestion, or both, with the disagreement left visible.
 
 For a concrete decision with criteria you can write down, `run` produces a single advisory that two
 reviewers have read blind.
@@ -17,12 +17,13 @@ reviewers have read blind.
 
 | Step | Done by | Output |
 |------|---------|--------|
-| 1. Frame | The first model, with web access | `frame.json`: whether the question's premise holds, 3 to 5 sub-questions and, for a forecast, 5 to 10 yes-or-no predictions, each with a date, a resolution source, and a base rate. You accept it or edit it. |
-| 2. Independent | Each model alone, with web access, no shell | `pN/position.md`, `pN/claims.json`, and `pN/initial.json` with a probability per prediction. No model sees another's work. |
+| 1. Frame | The first model, with web access | `frame.json`: whether the question's premise holds, 3 to 5 sub-questions and, for a forecast, 5 to 10 yes-or-no predictions, each with a date, a resolution source, and a comparison class. You accept it or edit it. |
+| 2. Independent | Each model alone, with web access, no shell | `pN/position.md`, `pN/claims.json`, and `pN/initial.json` with a probability and the model's own base rate per prediction, the base rate backed by one of its claims. Every position has at least one load-bearing claim. No model sees another's work. |
 | 3. Check | Script, and you approve each command | `pN/checks.json` and the saved sources. |
-| 4. Disprove | Each model, once, no web access | `pN/final.json`: a verdict on every load-bearing claim of the other positions, either `stands` or `disproved` as "I disagree because, instead, the risk is" with evidence; then the final position and probabilities, what changed its mind, and what it still disputes. Positions are labelled `P1`, `P2`, not by model. |
-| 5. Summary | The first model, no web access | `summary.md`, written from the final positions. It opens with the most decision-relevant statement and backs each conclusion with a claim, not a head count. |
-| 6. Result | Script | `RESULT.md`: a first-line warning when most load-bearing claims are guesses, the summary, the median and range per prediction before and after the disprove pass, every disproof with what the evidence check says about the evidence it cites, each model's probabilities, each model's unresolved disagreement in its own words, and the evidence check. |
+| 4. Disprove | Each model, once, no web access | `pN/disproof.json`: a verdict on every load-bearing claim of the other positions, either `stands` or `disproved` as "I disagree because, instead, the risk is" with evidence. Positions are labelled `P1`, `P2`, not by model. |
+| 5. Reply | Each model with a disproved claim, once, no web access | `pN/final.json`: `concede` or `defend` with evidence for each disproof of its own claims, then the final position and probabilities, what changed its mind, and what it still disputes. A model with no disproved claim is not called and keeps its initial position. |
+| 6. Summary | The second model, no web access | `summary.md`, written from the final positions, their claims, the check results, and the disproofs. It opens with the most decision-relevant statement and backs each conclusion with a claim, not a head count. The model that wrote the frame does not write the summary. |
+| 7. Result | Script | `RESULT.md`: a first-line warning when most load-bearing claims are guesses, the summary, each prediction's base rates and its probabilities before and after, as median and range, every disproof and its reply with what the evidence check says about the evidence each side cites, each model's probabilities, each model's unresolved disagreement in its own words, and the evidence check. |
 
 | Option | Meaning |
 |--------|---------|
@@ -32,8 +33,10 @@ reviewers have read blind.
 
 The directory is `advice/` plus the question in lower case with hyphens, for example
 `advice/what-is-the-future-of-linux-security/`. Repeat the same command to resume a stopped run.
-A run is one framing session, one research session and one disprove session per model, and one
-summary: 8 sessions for a panel of three.
+A run is one framing session, one research session and one disprove session per model, one reply
+session per model whose claims were disproved, and one summary: 8 to 11 sessions for a panel of
+three. A reply that cannot be read as the expected JSON gets one request for a corrected reply,
+without web access, before the run stops.
 
 Use `ask` when the question is open and no one answer can be checked yet. The checks still apply to
 what the positions rest on; the predictions themselves are settled only when their dates pass.
@@ -65,13 +68,14 @@ reader can judge true or false; a question with no decision behind it belongs to
 ## Why This Shape
 
 Each part below answers a defect in the earlier format, kept in `meta/`, or a published result. Most
-of the studies cover code review or question answering. None measures advice or forecasts of this
-kind.
+of the studies cover code review or question answering. Two measure forecasts made by several
+models; none measures open-ended suggestions.
 
 | Choice | Reason |
 |--------|--------|
 | Research alone before seeing any other position | After misleading early signals, agents that shared a message board believed the wrong answer more often than agents working alone: 69 against 32 per cent for Sonnet 5.5 ([Anthropic, 2026-12-09](https://www.anthropic.com/research/multi-agent-governance)). `ask` collects each position and its probabilities before anyone sees another, and reports both sets, so the effect of the disprove pass is visible rather than assumed. |
 | One disprove pass, evidence only, no discussion | Agreement between models is not evidence, so the models do not converse: each tries to disprove every load-bearing claim of the others, and the script reports what the evidence check says about each disproof. More debate rounds raise agreement without reliably raising accuracy ([arXiv:2612.20577](https://arxiv.org/abs/2612.20577), 2026-12-13). Free-form critique scored below a single reviewer, and critique that had to cite evidence scored above it ([arXiv:2608.18167](https://arxiv.org/abs/2608.18167)). |
+| Different models, separate research, one exchange | On 202 resolved binary questions, groups of different models with shared information that reviewed each other's forecasts before updating reduced log loss by 0.020, about 4 per cent (p = 0.017); three instances of the same model gained nothing ([Schneider and Schramm, arXiv:2512.22625](https://arxiv.org/abs/2512.22625), 2025-12-27, two authors). On 250 binary questions from prediction markets, removing differences in the agents' evidence eliminated most of the gain from deliberation, and agents given identical evidence herded ([Li et al., arXiv:2607.01661](https://arxiv.org/abs/2607.01661), v2 2026-12-02). Both score yes-or-no forecasts only. |
 | Models from different families | One same-model review and one cross-model review matched 56.7 per cent of planted errors, against 42.7 per cent for two same-model reviews ([Song, arXiv:2610.01471](https://arxiv.org/abs/2610.01471), single author, not peer reviewed). |
 | Claims read against the full source | Across 14 models most links worked, but frontier models' cited facts matched the source in 39 to 77 per cent of cases ([arXiv:2605.06635](https://arxiv.org/abs/2605.06635)). A quote check alone finds the rarer failure. |
 | Commands before opinions | Given the results of official tests, five of six reviewers improved on both missed defects and false alarms. Generated tests helped less ([arXiv:2610.01023](https://arxiv.org/abs/2610.01023)). |

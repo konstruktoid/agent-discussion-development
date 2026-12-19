@@ -447,6 +447,18 @@ class RepairTest(unittest.TestCase):
                     self.assertEqual(calls, [("x", True, []), ("x-repair", False, ["previous-reply.txt"])])
 
 
+class PositionTest(unittest.TestCase):
+    def test_a_position_needs_a_load_bearing_claim(self):
+        claim = {"id": "C1", "text": "x", "confidence": "Unsourced", "load_bearing": False}
+        data = {"position": "Text [C1].", "claims": [claim], "probabilities": {}}
+        with tempfile.TemporaryDirectory() as temporary:
+            folder = Path(temporary) / "p1"
+            with self.assertRaisesRegex(advise.AdviseError, "load-bearing"):
+                advise.Ask._accept_position(data, folder, [])
+            claim["load_bearing"] = True
+            self.assertEqual(advise.Ask._accept_position(data, folder, []), {})
+
+
 class ChallengeTest(unittest.TestCase):
     CLAIMS = {"P1": {"C1"}, "P2": {"C1", "C2"}}
 

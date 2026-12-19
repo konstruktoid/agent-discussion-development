@@ -49,7 +49,8 @@ question separately and you will not see its work until the next section.
 ```
 
 - `claims` follows the claims structure supplied with these instructions and holds at least one
-  claim. Put every claim about the world in it, and cite each load-bearing claim in the position.
+  load-bearing claim: the other models attack those, and a position without one is refused. Put
+  every claim about the world in it, and cite each load-bearing claim in the position.
 - `probabilities` holds one number from 0 to 1 for each prediction in `frame.json`, and nothing else.
   Use an empty object when there are no predictions. Start from the base rate and say in the position
   what moved you away from it.

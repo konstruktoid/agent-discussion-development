@@ -1247,6 +1247,8 @@ class Ask(Flow):
         write_json(folder / "claims.json", {"claims": data.get("claims")})
         (folder / "position.md").write_text(position + "\n", encoding="utf-8")
         validate_draft(folder, "position.md")
+        if not any(claim["load_bearing"] for claim in cc.load_claims(folder / "claims.json")):
+            raise AdviseError(f"{folder.name} marks no claim load-bearing, so nothing in it can be tested")
         return probabilities
 
     def check(self) -> None:

@@ -626,6 +626,19 @@ def commit_title(label: str, name: str) -> str:
     return title if len(title) <= 80 else title[:79].rstrip("-") + "…"
 
 
+def saved_sources(directory: Path) -> list[Path]:
+    """The saved source files that checks.json refers to, which git does not keep."""
+    path = directory / "checks.json"
+    if not path.is_file():
+        return []
+    results = read_json(path).get("results") or {}
+    return [
+        directory / result["saved_as"]
+        for result in results.values()
+        if isinstance(result, dict) and isinstance(result.get("saved_as"), str)
+    ]
+
+
 def make_packet(topic_dir: Path, target: Path) -> None:
     """Copy what a reviewer may see. The other review is not in the copy."""
     for name in PACKET:
@@ -922,7 +935,9 @@ class Run(Flow):
             names = tuple(f"rebuttal-{slot}.json" for slot in self._contested_slots())
         else:
             names = self.FILES[phase]
-        return [self.dir / name for name in names]
+        found = [self.dir / name for name in names]
+        # A fresh clone has checks.json but not the ignored sources, so the check must run again.
+        return found + saved_sources(self.dir) if phase in ("check", "recheck") else found
 
     def stale(self, phase: str) -> list[Path]:
         if phase == "rebut":
@@ -1230,11 +1245,14 @@ class Ask(Flow):
 
     def outputs(self, phase: str) -> list[Path]:
         if phase in self.MEMBER_FILES:
-            return [
+            found = [
                 self.dir / member.name / name
                 for member in self.panel
                 for name in self.MEMBER_FILES[phase]
             ]
+            if phase == "check":
+                found += [path for member in self.panel for path in saved_sources(self.dir / member.name)]
+            return found
         return [self.dir / {"frame": "frame.json", "summary": "summary.md", "result": "RESULT.md"}[phase]]
 
     def claim_files(self) -> list[Path]:

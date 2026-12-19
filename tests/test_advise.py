@@ -316,6 +316,20 @@ class ProgressTest(TopicTest):
             flow.all()
         self.assertEqual(seen, [[]])
 
+    def test_a_missing_saved_source_reruns_the_check(self):
+        self.respond("accept")
+        (self.topic / "ADVICE.md").write_text("x")
+        checks = json.loads((self.topic / "checks.json").read_text())
+        checks["results"]["C1"]["saved_as"] = "sources/ab12.txt"
+        advise.write_json(self.topic / "checks.json", checks)
+        (self.topic / "sources" / "ab12.txt").write_text("text")
+        flow = self.run_for()
+        for phase in flow.PHASES:
+            flow.mark(phase)
+        self.assertEqual(flow.pending(), [])
+        (self.topic / "sources" / "ab12.txt").unlink()
+        self.assertEqual(flow.pending()[0], "check")
+
     def test_a_recheck_uses_the_recorded_context_or_stops(self):
         context = self.root / "context"
         context.mkdir()

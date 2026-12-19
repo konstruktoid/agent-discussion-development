@@ -294,8 +294,7 @@ def prediction(number):
         "question": f"Will thing {number} happen?",
         "date": "2099-01-01",
         "resolution_source": "https://example.com",
-        "base_rate": 0.25,
-        "base_rate_basis": "Comparable releases.",
+        "comparison_class": "Comparable releases.",
     }
 
 
@@ -377,7 +376,7 @@ class FrameTest(unittest.TestCase):
             FRAME | {"sub_questions": ["a", "b"]},
             FRAME | {"predictions": FRAME["predictions"][:4]},
             FRAME | {"predictions": [prediction(0) | {"date": "2025-01-01"}] * 5},
-            FRAME | {"predictions": [prediction(0) | {"base_rate": True}] * 5},
+            FRAME | {"predictions": [prediction(0) | {"comparison_class": " "}] * 5},
             FRAME | {"predictions": [prediction(0) | {"resolution_source": ""}] * 5},
         )
         for frame in bad:
@@ -456,7 +455,21 @@ class PositionTest(unittest.TestCase):
             with self.assertRaisesRegex(advise.AdviseError, "load-bearing"):
                 advise.Ask._accept_position(data, folder, [])
             claim["load_bearing"] = True
-            self.assertEqual(advise.Ask._accept_position(data, folder, []), {})
+            self.assertEqual(
+                advise.Ask._accept_position(data, folder, []), {"probabilities": {}, "base_rates": {}}
+            )
+
+    def test_each_model_cites_a_claim_for_its_own_base_rate(self):
+        good = {"base_rates": {"F1": {"rate": 0.2, "claim": "C1"}}}
+        self.assertEqual(advise.validate_base_rates(good, ["F1"], {"C1"}, "p1")["F1"]["rate"], 0.2)
+        for bad in (
+            {"base_rates": {}},
+            {"base_rates": {"F1": {"rate": 0.2, "claim": "C9"}}},
+            {"base_rates": {"F1": {"rate": 2, "claim": "C1"}}},
+            {"base_rates": {"F1": 0.2}},
+        ):
+            with self.subTest(bad=bad), self.assertRaises(advise.AdviseError):
+                advise.validate_base_rates(bad, ["F1"], {"C1"}, "p1")
 
 
 class TestedTest(unittest.TestCase):
@@ -547,6 +560,7 @@ class AskFlowTest(unittest.TestCase):
                 "position": f"## Answers\n\nPosition {number} [C1].",
                 "claims": [claim],
                 "probabilities": dict.fromkeys(IDS, number / 10),
+                "base_rates": {key: {"rate": number / 20, "claim": "C1"} for key in IDS},
             },
             "disprove": {
                 "challenges": [
@@ -596,7 +610,8 @@ class AskFlowTest(unittest.TestCase):
 
         result = (self.advice / "will-it-rain" / "RESULT.md").read_text()
         self.assertIn("| F1 | Will thing 0 happen? |", result)
-        self.assertIn("0.20 (0.10 to 0.30) | 0.40 (0.40 to 0.40) |", result)
+        self.assertIn("| 0.10 (0.05 to 0.15) | 0.20 (0.10 to 0.30) | 0.40 (0.40 to 0.40) |", result)
+        self.assertIn("base 0.15 (P3:C1), 0.30 to 0.40", result)
         self.assertIn("> Doubt held by p2.", result)
         self.assertIn("2 of 6 attempts to disprove", result)
         row = "| P1:C1 | P2 | Too broad. | Narrower. | Overreach. | P2:C1 | P2:C1 unsourced, command none |"

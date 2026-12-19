@@ -470,7 +470,7 @@ def validate_frame(
     for number, item in enumerate(raw, 1):
         label = f"F{number}"
         fields = _texts(
-            item, ("question", "date", "resolution_source", "base_rate_basis"), label
+            item, ("question", "date", "resolution_source", "comparison_class"), label
         )
         try:
             date = dt.date.fromisoformat(fields["date"])
@@ -478,9 +478,7 @@ def validate_frame(
             raise AdviseError(f"{label} date must be YYYY-MM-DD") from error
         if today and date <= today:
             raise AdviseError(f"{label} resolves on {date}, which is not in the future")
-        if not _is_probability(item.get("base_rate")):
-            raise AdviseError(f"{label} base_rate must be a number from 0 to 1")
-        predictions.append({"id": label, **fields, "base_rate": item["base_rate"]})
+        predictions.append({"id": label, **fields})
     return head | {"predictions": predictions}
 
 
@@ -499,6 +497,23 @@ def validate_probabilities(
         if not _is_probability(value):
             raise AdviseError(f"{label} probability for {key} must be from 0 to 1")
     return {key: float(probabilities[key]) for key in ids}
+
+
+def validate_base_rates(
+    data: dict[str, Any], ids: list[str], claims: set[str], label: str
+) -> dict[str, dict[str, Any]]:
+    """Check that each prediction has the model's own base rate and a claim behind it."""
+    rates = data.get("base_rates")
+    if not ids and not rates:
+        return {}
+    if not isinstance(rates, dict) or set(rates) != set(ids):
+        raise AdviseError(f"{label} must give one base rate for each of {', '.join(ids)}")
+    for key, item in rates.items():
+        if not isinstance(item, dict) or not _is_probability(item.get("rate")):
+            raise AdviseError(f"{label} base rate for {key} must have a rate from 0 to 1")
+        if item.get("claim") not in claims:
+            raise AdviseError(f"{label} base rate for {key} must cite one of its claims")
+    return {key: {"rate": float(rates[key]["rate"]), "claim": rates[key]["claim"]} for key in ids}
 
 
 def validate_challenges(
@@ -1068,7 +1083,7 @@ def format_frame(frame: dict[str, Any]) -> str:
         lines += [
             f"  {item['id']}. {item['question']}",
             f"      resolves {item['date']} by {item['resolution_source']}",
-            f"      base rate {item['base_rate']:.2f}: {item['base_rate_basis']}",
+            f"      comparison class: {item['comparison_class']}",
         ]
     return "\n".join(lines)
 
@@ -1235,14 +1250,14 @@ class Ask(Flow):
             folder = self.dir / member.name
             if (folder / "initial.json").is_file():
                 continue
-            probabilities = self._reply(
+            initial = self._reply(
                 member, "independent", self._task("Position", web=True), {"frame.json": frame},
                 True, "position", lambda data, folder=folder: self._accept_position(data, folder, ids),
             )  # fmt: skip
-            write_json(folder / "initial.json", {"probabilities": probabilities})
+            write_json(folder / "initial.json", initial)
 
     @staticmethod
-    def _accept_position(data: dict[str, Any], folder: Path, ids: list[str]) -> dict[str, float]:
+    def _accept_position(data: dict[str, Any], folder: Path, ids: list[str]) -> dict[str, Any]:
         """Write a position and its claims once they agree with each other."""
         position = _texts(data, ("position",), folder.name)["position"]
         probabilities = validate_probabilities(data, ids, folder.name)
@@ -1250,9 +1265,11 @@ class Ask(Flow):
         write_json(folder / "claims.json", {"claims": data.get("claims")})
         (folder / "position.md").write_text(position + "\n", encoding="utf-8")
         validate_draft(folder, "position.md")
-        if not any(claim["load_bearing"] for claim in cc.load_claims(folder / "claims.json")):
+        claims = cc.load_claims(folder / "claims.json")
+        if not any(claim["load_bearing"] for claim in claims):
             raise AdviseError(f"{folder.name} marks no claim load-bearing, so nothing in it can be tested")
-        return probabilities
+        rates = validate_base_rates(data, ids, {claim["id"] for claim in claims}, folder.name)
+        return {"probabilities": probabilities, "base_rates": rates}
 
     def check(self) -> None:
         """Check every model's evidence without a model."""
@@ -1329,7 +1346,7 @@ class Ask(Flow):
     def render(self) -> str:
         """Build the result. No model writes the figures, the evidence, or the dissent."""
         frame = self._frame()
-        initial = {m.name: read_json(self.dir / m.name / "initial.json")["probabilities"] for m in self.panel}
+        initial = {m.name: read_json(self.dir / m.name / "initial.json") for m in self.panel}
         final = {m.name: read_json(self.dir / m.name / "final.json") for m in self.panel}
         premise = [f"**Premise:** {frame['premise']}", ""] if frame.get("premise") else []
         lines = [
@@ -1420,32 +1437,41 @@ def render_predictions(
     predictions: list[dict[str, Any]],
     panel: list[Participant],
     specs: list[str],
-    initial: dict[str, dict[str, float]],
+    initial: dict[str, dict[str, Any]],
     final: dict[str, dict[str, Any]],
 ) -> list[str]:
-    """Tabulate each prediction with the median and range before and after the disprove pass."""
+    """Tabulate each prediction: base rates, and probabilities before and after the disprove pass."""
     lines = [
         "## Predictions", "",
-        "Median across the panel, with the range in brackets.", "",
-        "| ID | Prediction | Resolves | Resolution source | Base rate | Before | After |",
-        "|---|---|---|---|---|---|---|",
+        "Median across the panel, with the range in brackets. Each model found its own base rate.", "",
+        "| ID | Prediction | Resolves | Resolution source | Comparison class | Base rates | Before | After |",
+        "|---|---|---|---|---|---|---|---|",
     ]  # fmt: skip
     for item in predictions:
-        before = [initial[m.name][item["id"]] for m in panel]
-        after = [final[m.name]["probabilities"][item["id"]] for m in panel]
+        key = item["id"]
+        rates = [initial[m.name]["base_rates"][key]["rate"] for m in panel]
+        before = [initial[m.name]["probabilities"][key] for m in panel]
+        after = [final[m.name]["probabilities"][key] for m in panel]
         cells = (
-            item["id"], item["question"], item["date"], item["resolution_source"],
-            f"{item['base_rate']:.2f}", _spread(before), _spread(after),
+            key, item["question"], item["date"], item["resolution_source"], item["comparison_class"],
+            _spread(rates), _spread(before), _spread(after),
         )  # fmt: skip
         lines.append("| " + " | ".join(_cell(cell) for cell in cells) + " |")
-    lines += ["", "| ID | " + " | ".join(_cell(spec) for spec in specs) + " |"]
-    lines.append("|---|" + "---|" * len(specs))
+    lines += [
+        "", "Each model: base rate and its claim, then the probability before and after.", "",
+        "| ID | " + " | ".join(_cell(spec) for spec in specs) + " |",
+        "|---|" + "---|" * len(specs),
+    ]  # fmt: skip
     for item in predictions:
-        cells = [
-            f"{initial[m.name][item['id']]:.2f} to {final[m.name]['probabilities'][item['id']]:.2f}"
-            for m in panel
-        ]
-        lines.append(f"| {item['id']} | " + " | ".join(cells) + " |")
+        key = item["id"]
+        cells = []
+        for m in panel:
+            rate = initial[m.name]["base_rates"][key]
+            cells.append(
+                f"base {rate['rate']:.2f} ({Ask.label(m)}:{rate['claim']}), "
+                f"{initial[m.name]['probabilities'][key]:.2f} to {final[m.name]['probabilities'][key]:.2f}"
+            )
+        lines.append(f"| {key} | " + " | ".join(cells) + " |")
     return [*lines, ""]
 
 

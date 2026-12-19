@@ -17,8 +17,7 @@ Read `QUESTION.md`. Propose how the question should be broken down:
       "question": "Will X happen by 2027-12-31?",
       "date": "2027-12-31",
       "resolution_source": "Where a reader will look on that date, for example a URL or a named report",
-      "base_rate": 0.2,
-      "base_rate_basis": "How often comparable things happened, and which comparison class"
+      "comparison_class": "The class of comparable past cases whose frequency gives a base rate"
     }
   ]
 }
@@ -31,7 +30,8 @@ Read `QUESTION.md`. Propose how the question should be broken down:
 - A prediction is a yes-or-no question with a date after today and a resolution source that a
   person without your context could check on that date. "Will security improve" cannot be resolved;
   "Will kernel.org list a 7.x release with Landlock ABI version 8 by 2027-06-30" can.
-- The base rate comes from a comparison class, not from your view of this case. Say which class.
+- Name a comparison class for each prediction, not a base rate: each model finds its own rate, so
+  that no single number anchors them all.
 - Spread the predictions across the sub-questions. Avoid predictions that are near-certain either way.
 - A person reviews and may edit the frame before anyone answers it.
 
@@ -44,7 +44,8 @@ question separately and you will not see its work until the next section.
 {
   "position": "Markdown. Cite each claim as [C1].",
   "claims": [],
-  "probabilities": {"F1": 0.35, "F2": 0.6}
+  "probabilities": {"F1": 0.35, "F2": 0.6},
+  "base_rates": {"F1": {"rate": 0.2, "claim": "C4"}, "F2": {"rate": 0.5, "claim": "C5"}}
 }
 ```
 
@@ -52,8 +53,11 @@ question separately and you will not see its work until the next section.
   load-bearing claim: the other models attack those, and a position without one is refused. Put
   every claim about the world in it, and cite each load-bearing claim in the position.
 - `probabilities` holds one number from 0 to 1 for each prediction in `frame.json`, and nothing else.
-  Use an empty object when there are no predictions. Start from the base rate and say in the position
-  what moved you away from it.
+  Use an empty object when there are no predictions.
+- `base_rates` holds, for each prediction, your own base rate for its comparison class and the claim
+  in `claims` that establishes it: the source that counts how often comparable cases happened. Find
+  it yourself; no other model's rate is given to you. Start from it, and say in the position what
+  moved you away from it. Use an empty object when there are no predictions.
 - The position has these headings: `## Answers` (one short paragraph per sub-question), then
   `## Forecast` when the reader wants one (each prediction, your probability, and why), then
   `## Suggestion` when the reader wants one (one recommendation, specific enough to start on), then

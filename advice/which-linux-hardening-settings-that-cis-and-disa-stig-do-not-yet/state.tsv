@@ -1,2 +1,4 @@
 date	phase	participant	interface	model	seconds	turns	denials	cost	unit
 2026-12-19	frame	p1	copilot	gpt-6.1-terra	66	7	-	7.13371	ai-credit
+2026-12-19	independent	p1	copilot	gpt-6.1-terra	91	8	-	9.28623	ai-credit
+2026-12-19	independent	p2	claude	opus	321	31	0	1.4497824000000004	usd

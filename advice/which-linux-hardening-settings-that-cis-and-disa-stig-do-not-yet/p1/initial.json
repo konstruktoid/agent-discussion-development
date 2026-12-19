@@ -1,0 +1,31 @@
+{
+  "probabilities": {
+    "F1": 0.3,
+    "F2": 0.15,
+    "F3": 0.3,
+    "F4": 0.15,
+    "F5": 0.15,
+    "F6": 0.1
+  },
+  "base_rates": {
+    "F1": {
+      "none_found": "Searched CIS RHEL benchmark material and revision-related sources; found no count of previously unaddressed attack-surface sysctls added in comparable subsequent editions."
+    },
+    "F2": {
+      "none_found": "Searched CIS RHEL benchmark material and revision-related sources; found no count of previously unaddressed module-autoload restrictions added in comparable subsequent editions."
+    },
+    "F3": {
+      "none_found": "Searched CIS Ubuntu benchmark material; found no count of previously unaddressed attack-surface sysctls added in comparable subsequent editions."
+    },
+    "F4": {
+      "none_found": "Searched CIS Ubuntu benchmark material; found no count of previously unaddressed module-autoload restrictions added in comparable subsequent editions."
+    },
+    "F5": {
+      "none_found": "Searched RHEL STIG version history and revision-related sources; release and finding counts do not count comparable sysctl additions."
+    },
+    "F6": {
+      "none_found": "Searched RHEL STIG version history and revision-related sources; release and finding counts do not count comparable module-autoload additions."
+    }
+  },
+  "resolved": {}
+}

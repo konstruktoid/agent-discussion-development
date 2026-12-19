@@ -1,6 +1,7 @@
 {
   "context": "../ansible-collection-hardening",
   "completed": [
-    "frame"
+    "frame",
+    "independent"
   ]
 }

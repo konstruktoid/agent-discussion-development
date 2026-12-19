@@ -1,0 +1,284 @@
+{
+  "claims": [
+    {
+      "id": "C1",
+      "text": "The collection's sysctl role sets io_uring_disabled to 2 and dev.tty.ldisc_autoload to 0 by default, writing io_uring only when /proc/sys/kernel/io_uring_disabled exists.",
+      "confidence": "Certain",
+      "load_bearing": true,
+      "source": {
+        "type": "file",
+        "location": "roles/sysctl/defaults/main.yml",
+        "date": "undated",
+        "quote": "sysctl_io_uring_disabled: 2"
+      },
+      "check": {
+        "argv": [
+          "grep",
+          "-n",
+          "sysctl_dev_tty_ldisc_autoload: 0",
+          "/home/tsj/Code/Git/ansible-collection-hardening/roles/sysctl/defaults/main.yml"
+        ],
+        "expect": "sysctl_dev_tty_ldisc_autoload: 0"
+      }
+    },
+    {
+      "id": "C2",
+      "text": "Section 1.5 of CIS RHEL 10 Benchmark v1.0.1 lists ten recommendations covering core dumps, fs.protected_hardlinks, fs.protected_symlinks, fs.suid_dumpable, kernel.dmesg_restrict, kernel.kptr_restrict, kernel.yama.ptrace_scope and kernel.randomize_va_space. Its table of contents shows no recommendation for io_uring or dev.tty.ldisc_autoload.",
+      "confidence": "Likely",
+      "load_bearing": true,
+      "source": {
+        "type": "url",
+        "location": "https://lichnak.cz/assets/cis_benchmarks/CIS_Red_Hat_Enterprise_Linux_10_Benchmark_v1.0.1.pdf",
+        "date": "2025-09-30",
+        "quote": "Ensure kernel.kptr_restrict is configured (Automated)"
+      }
+    },
+    {
+      "id": "C3",
+      "text": "CIS Ubuntu Linux 26.04 LTS Benchmark v1.0.0 lists twelve section 1.5 process-hardening recommendations and an AppArmor unprivileged_unconfined recommendation. Its table of contents shows no recommendation for io_uring or dev.tty.ldisc_autoload.",
+      "confidence": "Likely",
+      "load_bearing": true,
+      "source": {
+        "type": "url",
+        "location": "https://itassets.ir/CIS/Operating%20Systems/Ubuntu%20Linux/CIS_Ubuntu_Linux_26.04_LTS_Benchmark_v1.0.0.pdf",
+        "date": "2026-08-26",
+        "quote": "Ensure kernel.apparmor_restrict_unprivileged_unconfined is enabled (Automated)"
+      }
+    },
+    {
+      "id": "C4",
+      "text": "Section 1.5 of CIS RHEL 9 Benchmark v2.0.0 had four items: ASLR, ptrace_scope, core dump backtraces and core dump storage.",
+      "confidence": "Certain",
+      "load_bearing": true,
+      "source": {
+        "type": "url",
+        "location": "https://www.tenable.com/audits/CIS_Red_Hat_Enterprise_Linux_9_v2.0.0_L1_Server",
+        "date": "2026-10-14",
+        "quote": "Ensure ptrace_scope is restricted"
+      }
+    },
+    {
+      "id": "C5",
+      "text": "Base rate for F1 and F2: of the 22 non-network kernel sysctls the collection sets (its 20 generic_sysctl_settings plus ldisc_autoload and io_uring_disabled), 20 were absent from CIS RHEL 9 v2.0.0. Five of those 20 (protected_hardlinks, protected_symlinks, suid_dumpable, dmesg_restrict, kptr_restrict) appear in CIS RHEL 10 v1.0.1, giving a rate of 0.25 per edition transition.",
+      "confidence": "Likely",
+      "load_bearing": true,
+      "source": {
+        "type": "url",
+        "location": "https://lichnak.cz/assets/cis_benchmarks/CIS_Red_Hat_Enterprise_Linux_10_Benchmark_v1.0.1.pdf",
+        "date": "2025-09-30",
+        "quote": "Ensure fs.suid_dumpable is configured (Automated)"
+      }
+    },
+    {
+      "id": "C6",
+      "text": "The DISA RHEL 9 STIG already required restricting kernel pointer address exposure (kernel.kptr_restrict) before CIS RHEL 10 v1.0.1 added it.",
+      "confidence": "Likely",
+      "load_bearing": false,
+      "source": {
+        "type": "url",
+        "location": "https://www.stigviewer.com/stigs/red_hat_enterprise_linux_9/2026-02-05/finding/V-257800",
+        "date": "2026-02-05",
+        "quote": "restrict exposed kernel pointer addresses access"
+      }
+    },
+    {
+      "id": "C7",
+      "text": "CIS published RHEL 9 Benchmark v3.0.0 with 92 recommendations added, announced in its September 2026 update.",
+      "confidence": "Certain",
+      "load_bearing": false,
+      "source": {
+        "type": "url",
+        "location": "https://www.cisecurity.org/insights/blog/cis-benchmarks-september-2026-update",
+        "date": "2026-09",
+        "quote": "92 recommendations added"
+      }
+    },
+    {
+      "id": "C8",
+      "text": "The CIS Red Hat benchmark page listed RHEL 10 at version 1.0.1 when searched in December 2026.",
+      "confidence": "Likely",
+      "load_bearing": true,
+      "source": {
+        "type": "url",
+        "location": "https://www.cisecurity.org/benchmark/red_hat_linux",
+        "date": "undated",
+        "quote": "Red Hat Enterprise Linux 10"
+      }
+    },
+    {
+      "id": "C9",
+      "text": "The DISA RHEL 10 STIG on STIG Viewer is at V1R3, dated 2026-09-17. Its readable findings include ptrace and BPF rules, but no io_uring or ldisc_autoload rule was found in the readable portion of the page.",
+      "confidence": "Likely",
+      "load_bearing": true,
+      "source": {
+        "type": "url",
+        "location": "https://www.stigviewer.com/stigs/red_hat_enterprise_linux_10",
+        "date": "2026-09-17",
+        "quote": "RHEL 10 must disable access to the network bpf system call from nonprivileged processes"
+      }
+    },
+    {
+      "id": "C10",
+      "text": "Red Hat's CentOS Stream 10 kernel merge request marks io_uring as a technology preview and disables it by default.",
+      "confidence": "Likely",
+      "load_bearing": false,
+      "source": {
+        "type": "url",
+        "location": "https://gitlab.com/redhat/centos-stream/src/kernel/centos-stream-10/-/merge_requests/34",
+        "date": "2024-11-13",
+        "quote": "mark io_uring tech preview and disable by default"
+      }
+    },
+    {
+      "id": "C11",
+      "text": "The unprivileged BPF requirement (RHEL-08-040281) was already present in the DISA RHEL 8 STIG V1R1.",
+      "confidence": "Likely",
+      "load_bearing": false,
+      "source": {
+        "type": "url",
+        "location": "https://www.tenable.com/audits/items/DISA_STIG_Red_Hat_Enterprise_Linux_8_v1r1.audit%3Ac30b46b7e518cf979469b28a4352e5fc",
+        "date": "undated",
+        "quote": "kernel.unprivileged_bpf_disabled"
+      }
+    },
+    {
+      "id": "C12",
+      "text": "KSPP recommends vm.unprivileged_userfaultfd = 0.",
+      "confidence": "Certain",
+      "load_bearing": true,
+      "source": {
+        "type": "url",
+        "location": "https://kspp.github.io/Recommended_Settings",
+        "date": "undated",
+        "quote": "Disable dangerous userfaultfd usage."
+      }
+    },
+    {
+      "id": "C13",
+      "text": "KSPP recommends dev.tty.legacy_tiocsti = 0 and states that it breaks screen readers.",
+      "confidence": "Certain",
+      "load_bearing": true,
+      "source": {
+        "type": "url",
+        "location": "https://kspp.github.io/Recommended_Settings",
+        "date": "undated",
+        "quote": "Disable TIOCSTI which is used to inject keypresses. (This will, however, break screen readers.)"
+      }
+    },
+    {
+      "id": "C14",
+      "text": "KSPP states that init_on_alloc=1 and init_on_free=1 supersede slub_debug=P and page_poison=1 from kernel v5.3.",
+      "confidence": "Certain",
+      "load_bearing": true,
+      "source": {
+        "type": "url",
+        "location": "https://kspp.github.io/Recommended_Settings",
+        "date": "undated",
+        "quote": "supersedes \"slub_debug=P\" and \"page_poison=1\" below"
+      }
+    },
+    {
+      "id": "C15",
+      "text": "KSPP states that from kernel v5.14 through v6.16, using slub_debug disables pointer hashing.",
+      "confidence": "Likely",
+      "load_bearing": true,
+      "source": {
+        "type": "url",
+        "location": "https://kspp.github.io/Recommended_Settings",
+        "date": "undated",
+        "quote": "From v5.14 through v6.16, this disables pointer hashing"
+      }
+    },
+    {
+      "id": "C16",
+      "text": "The collection's kernel role enables SLUB debugger poisoning (slub_debug=P) and page poisoning by default.",
+      "confidence": "Certain",
+      "load_bearing": true,
+      "source": {
+        "type": "file",
+        "location": "roles/kernel/defaults/main.yml",
+        "date": "undated",
+        "quote": "slub_debugger_poisoning: true"
+      },
+      "check": {
+        "argv": [
+          "grep",
+          "-n",
+          "slub_debugger_poisoning: true",
+          "/home/tsj/Code/Git/ansible-collection-hardening/roles/kernel/defaults/main.yml"
+        ],
+        "expect": "slub_debugger_poisoning: true"
+      }
+    },
+    {
+      "id": "C17",
+      "text": "The sysctl role defaults do not set vm.unprivileged_userfaultfd, dev.tty.legacy_tiocsti or kernel.kexec_load_disabled.",
+      "confidence": "Certain",
+      "load_bearing": true,
+      "check": {
+        "argv": [
+          "python3",
+          "-I",
+          "-c",
+          "import pathlib,sys; t=pathlib.Path(sys.argv[1]).read_text(); print([k for k in ('unprivileged_userfaultfd','legacy_tiocsti','kexec_load_disabled') if k in t])",
+          "/home/tsj/Code/Git/ansible-collection-hardening/roles/sysctl/defaults/main.yml"
+        ],
+        "expect": "[]"
+      }
+    },
+    {
+      "id": "C18",
+      "text": "KSPP recommends kernel.kexec_load_disabled = 1.",
+      "confidence": "Certain",
+      "load_bearing": false,
+      "source": {
+        "type": "url",
+        "location": "https://kspp.github.io/Recommended_Settings",
+        "date": "undated",
+        "quote": "Turn off kexec, even if it's built in."
+      }
+    },
+    {
+      "id": "C19",
+      "text": "AlmaLinux 10 and Debian trixie ship 6.12-series kernels, within the v5.14 to v6.16 range KSPP names.",
+      "confidence": "Unsourced",
+      "load_bearing": false
+    },
+    {
+      "id": "C20",
+      "text": "CIS Ubuntu Linux 24.04 LTS Benchmark v2.0.0, listed in the June 2026 CIS update, added 122 recommendations.",
+      "confidence": "Certain",
+      "load_bearing": false,
+      "source": {
+        "type": "url",
+        "location": "https://www.cisecurity.org/insights/blog/cis-benchmarks-june-2026-update",
+        "date": "2026-06",
+        "quote": "122 Recommendations"
+      }
+    },
+    {
+      "id": "C21",
+      "text": "CIS Debian 13 Benchmark v1.1.0, a minor release, added 18 recommendations.",
+      "confidence": "Certain",
+      "load_bearing": false,
+      "source": {
+        "type": "url",
+        "location": "https://www.cisecurity.org/insights/blog/cis-benchmarks-september-2026-update",
+        "date": "2026-09",
+        "quote": "116 tickets resolved"
+      }
+    },
+    {
+      "id": "C22",
+      "text": "CIS benchmark PDFs state that hosting a CIS Benchmark on a third-party site is never acceptable, so the mirrors named in the frame are unofficial copies.",
+      "confidence": "Certain",
+      "load_bearing": false,
+      "source": {
+        "type": "url",
+        "location": "https://lichnak.cz/assets/cis_benchmarks/CIS_Red_Hat_Enterprise_Linux_10_Benchmark_v1.0.1.pdf",
+        "date": "2025-09-30",
+        "quote": "acceptable to host a CIS Benchmark in"
+      }
+    }
+  ]
+}

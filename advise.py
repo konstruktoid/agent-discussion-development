@@ -502,7 +502,7 @@ def validate_probabilities(
 
 def _evidence_claim(claims: dict[str, dict[str, Any]], cited: Any, what: str, label: str) -> None:
     """Refuse a citation of a claim that has neither a source nor a command to check it."""
-    if cited not in claims:
+    if not isinstance(cited, str) or cited not in claims:
         raise AdviseError(f"{label} {what} must cite one of its claims")
     if not (claims[cited].get("source") or claims[cited].get("check")):
         raise AdviseError(
@@ -549,6 +549,8 @@ def validate_challenges(
     if not isinstance(items, list) or not all(isinstance(item, dict) for item in items):
         raise AdviseError(f"{label} challenges is not a list of objects")
     named = [item.get("claim") for item in items]
+    if not all(isinstance(name, str) for name in named):
+        raise AdviseError(f"{label} must name each claim as a string such as P1:C1")
     if len(named) != len(set(named)) or set(named) != expected:
         raise AdviseError(
             f"{label} must give one verdict for each of {', '.join(sorted(expected)) or 'none'}"
@@ -556,7 +558,7 @@ def validate_challenges(
     challenges = []
     for item in items:
         verdict = item.get("verdict")
-        if verdict not in VERDICTS:
+        if not isinstance(verdict, str) or verdict not in VERDICTS:
             raise AdviseError(f"{label} verdict on {item['claim']} must be disproved or stands")
         fields = _texts(item, VERDICTS[verdict], f"{label} on {item['claim']}")
         for position, claim in REFERENCE.findall(fields.get("evidence", "")):
@@ -574,12 +576,14 @@ def validate_replies(
     if not isinstance(items, list) or not all(isinstance(item, dict) for item in items):
         raise AdviseError(f"{label} replies is not a list of objects")
     named = [item.get("claim") for item in items]
+    if not all(isinstance(name, str) for name in named):
+        raise AdviseError(f"{label} must name each claim as a string such as P1:C1")
     if len(named) != len(set(named)) or set(named) != expected:
-        raise AdviseError(f"{label} must answer each of {', '.join(sorted(expected))} once")
+        raise AdviseError(f"{label} must answer each of {', '.join(sorted(expected)) or 'none'} once")
     replies = []
     for item in items:
         verdict = item.get("verdict")
-        if verdict not in ANSWERS:
+        if not isinstance(verdict, str) or verdict not in ANSWERS:
             raise AdviseError(f"{label} answer on {item['claim']} must be concede or defend")
         fields = _texts(item, ANSWERS[verdict], f"{label} on {item['claim']}")
         for position, claim in REFERENCE.findall(fields.get("evidence", "")):

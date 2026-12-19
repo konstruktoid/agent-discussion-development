@@ -587,6 +587,7 @@ class PositionTest(unittest.TestCase):
             {"base_rates": {"F1": {"rate": 0.2, "claim": "C2"}}},
             {"base_rates": {"F1": {"rate": 2, "claim": "C1"}}},
             {"base_rates": {"F1": 0.2}},
+            {"base_rates": {"F1": {"rate": 0.2, "claim": ["C1"]}}},
         ):
             with self.subTest(bad=bad), self.assertRaises(advise.AdviseError):
                 advise.validate_base_rates(bad, ["F1"], self.CLAIMS, "p1")
@@ -602,6 +603,7 @@ class PositionTest(unittest.TestCase):
             {"resolved": {"F1": {"answer": "maybe", "claim": "C1"}}},
             {"resolved": {"F1": {"answer": "no", "claim": "C2"}}},
             {"resolved": ["F1"]},
+            {"resolved": {"F1": {"answer": "yes", "claim": {"id": "C1"}}}},
         ):
             with self.subTest(bad=bad), self.assertRaises(advise.AdviseError):
                 advise.validate_resolved(bad, ["F1"], self.CLAIMS, "p1")
@@ -712,6 +714,9 @@ class ChallengeTest(unittest.TestCase):
             [stands, disproved | {"evidence": ""}],
             [stands, disproved | {"evidence": "P1:C9"}],
             [stands, disproved | {"verdict": "unsure"}],
+            [stands, disproved | {"verdict": ["disproved"]}],
+            [stands, disproved | {"claim": ["P2:C2"]}],
+            [stands, disproved | {"claim": {"id": "P2:C2"}}],
         ):
             with self.subTest(bad=bad), self.assertRaises(advise.AdviseError):
                 advise.validate_challenges({"challenges": bad}, expected, self.CLAIMS, "p1")
@@ -732,6 +737,8 @@ class ReplyStepTest(unittest.TestCase):
             [concede, defend | {"evidence": ""}],
             [concede, defend | {"evidence": "P2:C7"}],
             [concede, defend | {"verdict": "ignore"}],
+            [concede, defend | {"verdict": ["defend"]}],
+            [concede, defend | {"claim": ["P1:C2"]}],
         ):
             with self.subTest(bad=bad), self.assertRaises(advise.AdviseError):
                 advise.validate_replies({"replies": bad}, expected, self.CLAIMS, "p1")

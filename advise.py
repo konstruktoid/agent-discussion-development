@@ -1526,6 +1526,8 @@ class Ask(Flow):
             files[f"final/{label}.json"] = folder / "final.json"
             for name in ("claims.json", "checks.json", "disproof.json"):
                 files[f"positions/{label}/{name}"] = folder / name
+        final = {m.name: read_json(self.dir / m.name / "final.json") for m in self.panel}
+        files["saved-source-checks.json"] = {"checks": saved_source_checks(self.dir, self.panel, final)}
         text = self._session(
             self.panel[1], "summary", self._task("Summary", web=False), files, web=False
         ).strip()
@@ -1585,16 +1587,45 @@ def quoted_evidence(evidence: str, directory: Path) -> list[str]:
         if quote:
             lines.append(f"    > {_cell(quote)}")
     for position, name, plain, curly in SAVED_SOURCE.findall(evidence):
-        source = directory / position.lower() / "sources" / name
-        quote = plain or curly
-        if not source.is_file():
-            status = "no such saved source"
-        elif not quote:
-            status = "no quoted words to look for"
-        else:
-            status = cc.quote_status(quote, source.read_text(encoding="utf-8", errors="replace"))
+        status = saved_source_status(directory, position, name, plain or curly)
         lines.append(f"  - positions/{position}/sources/{name} ({status})")
     return lines or ["  - No checked claim or saved source cited: model judgement."]
+
+
+def saved_source_status(directory: Path, position: str, name: str, quote: str) -> str:
+    """Look up quoted words in a saved source, and say what was found."""
+    source = directory / position.lower() / "sources" / name
+    if not source.is_file():
+        return "no such saved source"
+    if not quote:
+        return "no quoted words to look for"
+    return cc.quote_status(quote, source.read_text(encoding="utf-8", errors="replace"))
+
+
+def saved_source_checks(directory: Path, panel: list[Participant], final: dict[str, dict[str, Any]]) -> list[dict]:
+    """The check result of each saved source quoted in a disproof or a defence."""
+    found = []
+    for member in panel:
+        challenges = read_json(directory / member.name / "disproof.json")["challenges"]
+        cited = [
+            ("disproof", Ask.label(member), item["claim"], item["evidence"])
+            for item in challenges
+            if item["verdict"] == "disproved"
+        ]
+        owner = Ask.label(member)
+        cited += [
+            ("defence", owner, item["claim"], item["evidence"])
+            for item in final[member.name]["replies"]
+            if item["verdict"] == "defend"
+        ]
+        for kind, by, claim, evidence in cited:
+            for position, name, plain, curly in SAVED_SOURCE.findall(evidence):
+                quote = plain or curly
+                found.append({
+                    "kind": kind, "by": by, "about": claim, "source": f"positions/{position}/sources/{name}",
+                    "quote": quote, "status": saved_source_status(directory, position, name, quote),
+                })  # fmt: skip
+    return found
 
 
 def render_disproof(

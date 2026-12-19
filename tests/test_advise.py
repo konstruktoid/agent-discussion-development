@@ -731,11 +731,39 @@ class SummaryTest(unittest.TestCase):
             ask = make_ask(temporary)
             for member in ask.panel:
                 (Path(temporary) / member.name).mkdir()
+                advise.write_json(Path(temporary) / member.name / "final.json", {"replies": []})
+                advise.write_json(Path(temporary) / member.name / "disproof.json", {"challenges": []})
             advise.write_json(Path(temporary) / "frame.json", FRAME)
             with mock.patch.object(ask, "_session", return_value='{"summary": "x"}'):
                 with self.assertRaisesRegex(advise.AdviseError, "must be Markdown"):
                     ask.summary()
             self.assertFalse((Path(temporary) / "summary.md").exists())
+
+
+class SavedSourceChecksTest(unittest.TestCase):
+    def test_the_summary_gets_the_status_of_each_quoted_saved_source(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            panel = [advise.Participant("p1", "claude", "opus"), advise.Participant("p2", "copilot", "gpt-6")]
+            (root / "p1" / "sources").mkdir(parents=True)
+            (root / "p2").mkdir()
+            (root / "p1" / "sources" / "ab12.txt").write_text("The amendment is still a draft.")
+            disproved = {
+                "claim": "P1:C1", "verdict": "disproved", "because": "b", "instead": "i", "risk": "r",
+                "evidence": 'positions/P1/sources/ab12.txt: "The amendment is still a draft."',
+            }  # fmt: skip
+            advise.write_json(root / "p1" / "disproof.json", {"challenges": []})
+            advise.write_json(root / "p2" / "disproof.json", {"challenges": [disproved]})
+            defence = {
+                "claim": "P1:C1", "verdict": "defend", "reason": "No.",
+                "evidence": 'positions/P1/sources/ab12.txt: "the amendment was adopted in full"',
+            }  # fmt: skip
+            final = {"p1": {"replies": [defence]}, "p2": {"replies": []}}
+            found = advise.saved_source_checks(root, panel, final)
+            self.assertEqual(
+                [(item["kind"], item["by"], item["about"], item["status"]) for item in found],
+                [("defence", "P1", "P1:C1", "quote-missing"), ("disproof", "P2", "P1:C1", "quote-found")],
+            )
 
 
 class QuotedEvidenceTest(unittest.TestCase):
@@ -930,7 +958,9 @@ class AskFlowTest(unittest.TestCase):
         self.assertEqual(phases[0], ("frame", "p1"))
         self.assertEqual(phases[-1], ("summary", "p2"))
         summary = self.sessions[-1]["files"]
-        for name in ("final/P1.json", "positions/P1/claims.json", "positions/P3/checks.json"):
+        for name in (
+            "final/P1.json", "positions/P1/claims.json", "positions/P3/checks.json", "saved-source-checks.json"
+        ):
             self.assertIn(name, summary)
         for item in self.sessions:
             for spec in self.PANEL:

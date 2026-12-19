@@ -146,7 +146,9 @@ disproofs, then give your final position.
 
 The working directory holds `frame.json`, each final position with its replies under `final/`, and
 each position's claims, check results, and disproofs of other positions under `positions/`, all
-unnamed. You did not write the frame. A claim disproved with checked evidence, and not defended with
+unnamed. `saved-source-checks.json` gives, for each saved source a disproof or a defence quotes,
+whether the quoted words are in it (`quote-found`) or not; a disproof or defence whose quote is
+missing is unchecked. You did not write the frame. A claim disproved with checked evidence, and not defended with
 better evidence, carries no weight. Write
 the summary in Markdown, not JSON, under 500 words. Open with the most decision-relevant statement,
 before the first heading. If most of the final positions rest on guessing, say so there.

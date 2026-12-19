@@ -459,6 +459,20 @@ class PositionTest(unittest.TestCase):
             self.assertEqual(advise.Ask._accept_position(data, folder, []), {})
 
 
+class TestedTest(unittest.TestCase):
+    def test_a_saved_source_quote_is_looked_up(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "p2" / "sources").mkdir(parents=True)
+            (root / "p2" / "sources" / "ab12.txt").write_text("The kernel enabled Landlock by default in 7.1.")
+            found = 'positions/P2/sources/ab12.txt: "kernel enabled Landlock by default"'
+            missing = 'positions/P2/sources/ab12.txt: "kernel removed Landlock entirely"'
+            self.assertEqual(advise._tested(found, root), "positions/P2/sources/ab12.txt quote-found")
+            self.assertEqual(advise._tested(missing, root), "positions/P2/sources/ab12.txt quote-missing")
+            self.assertIn("no such saved source", advise._tested("positions/P2/sources/zz.txt: “x”", root))
+            self.assertIn("model judgement", advise._tested("I think so.", root))
+
+
 class ChallengeTest(unittest.TestCase):
     CLAIMS = {"P1": {"C1"}, "P2": {"C1", "C2"}}
 

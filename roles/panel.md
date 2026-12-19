@@ -79,7 +79,7 @@ discussion: try to disprove each listed claim, once.
       "because": "Why the claim is wrong or stronger than its source, in one or two sentences.",
       "instead": "What the evidence supports instead.",
       "risk": "The specific downside for a reader who relies on the claim.",
-      "evidence": "A claim such as P1:C4, or a saved source and the words in it."
+      "evidence": "A claim such as P1:C4, or positions/P2/sources/FILE: \"the exact words\""
     },
     {"claim": "P3:C1", "verdict": "stands", "reason": "What you tried, and why it failed."}
   ],
@@ -93,7 +93,7 @@ discussion: try to disprove each listed claim, once.
 - Give exactly one verdict for each listed claim. A disproof reads as one sentence: "I disagree with
   [claim] because [because]. Instead: [instead]. The risk in that approach is [risk]."
 - `disproved` needs evidence. The strongest evidence is a claim whose quote was found or whose
-  command passed. Model judgement alone is reported as such. If you cannot disprove a claim with
+  command passed, or words copied exactly from a saved source; the script looks the words up. Model judgement alone is reported as such. If you cannot disprove a claim with
   evidence, its verdict is `stands`.
 - Read the saved source around the quote, not only the quote: `quote-found` means the words exist,
   not that they support the claim. A claim stronger than its source is disproved.

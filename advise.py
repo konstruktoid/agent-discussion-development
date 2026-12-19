@@ -77,6 +77,9 @@ COPILOT_UNUSED_SERVER = "githubiq"
 OUTPUTS = ("forecast", "suggestion", "both")
 VERDICTS = {"disproved": ("because", "instead", "risk", "evidence"), "stands": ("reason",)}
 REFERENCE = re.compile(r"\b(P\d+):(C\d+)\b")
+SAVED_SOURCE = re.compile(
+    r"positions/(P\d+)/sources/([A-Za-z0-9][A-Za-z0-9._-]*)\s*:?\s*(?:\"([^\"]+)\"|“([^”]+)”)?"
+)
 WEAK_CONFIDENCE = ("Guessing", "Unsourced")
 PANEL_SIZE = (2, 4)
 SUB_QUESTIONS = (3, 5)
@@ -1360,7 +1363,17 @@ def _tested(evidence: str, directory: Path) -> str:
         result = results.get(claim) or {}
         command = (result.get("command") or {}).get("status", "none")
         found.append(f"{position}:{claim} {result.get('evidence', '-')}, command {command}")
-    return "; ".join(found) or "no checked claim cited: model judgement"
+    for position, name, plain, curly in SAVED_SOURCE.findall(evidence):
+        source = directory / position.lower() / "sources" / name
+        quote = plain or curly
+        if not source.is_file():
+            status = "no such saved source"
+        elif not quote:
+            status = "no quoted words to look for"
+        else:
+            status = cc.quote_status(quote, source.read_text(encoding="utf-8", errors="replace"))
+        found.append(f"positions/{position}/sources/{name} {status}")
+    return "; ".join(found) or "no checked claim or saved source cited: model judgement"
 
 
 def render_disproof(

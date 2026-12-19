@@ -15,11 +15,14 @@ import datetime as dt
 import json
 import os
 import re
+import shlex
 import shutil
+import statistics
 import subprocess
 import sys
 import tempfile
 import time
+import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, NoReturn
@@ -61,8 +64,27 @@ DECISION_FIELDS = (
 PACKET = ("CRITERIA.md", "draft.md", "claims.json", "checks.json", "sources")
 
 CLAUDE_READ = ("Read", "Grep", "Glob")
-CLAUDE_AUTHOR = (*CLAUDE_READ, "WebSearch", "WebFetch", "Write", "Edit")
+CLAUDE_WEB = ("WebSearch", "WebFetch")
+CLAUDE_AUTHOR = (*CLAUDE_READ, *CLAUDE_WEB, "Write", "Edit")
 COPILOT_READ = "view,grep,glob"
+COPILOT_RESEARCH = COPILOT_READ + ",web_search,web_fetch"
+# Copilot's web_search is served by this built-in server; the other one is turned off.
+COPILOT_UNUSED_SERVER = "githubiq"
+
+OUTPUTS = ("forecast", "suggestion", "both")
+VERDICTS = {"disproved": ("because", "instead", "risk", "evidence"), "stands": ("reason",)}
+REFERENCE = re.compile(r"\b(P\d+):(C\d+)\b")
+WEAK_CONFIDENCE = ("Guessing", "Unsourced")
+PANEL_SIZE = (2, 4)
+SUB_QUESTIONS = (3, 5)
+PREDICTIONS = (5, 10)
+MAX_QUESTION_CHARS = 500
+FAMILIES = (
+    ("anthropic", ("claude", "opus", "sonnet", "haiku", "fable")),
+    ("openai", ("gpt", "o1", "o3", "o4", "codex")),
+    ("google", ("gemini",)),
+    ("xai", ("grok",)),
+)
 
 
 class AdviseError(RuntimeError):
@@ -193,6 +215,35 @@ def reviewer_command(reviewer: Participant, prompt: str) -> list[str]:
         "--disable-builtin-mcps", "--no-custom-instructions", "--no-ask-user",
         "--no-color", "--output-format=json",
     ]  # fmt: skip
+
+
+def panel_command(
+    member: Participant, prompt: str, web: bool, context: Path | None, budget: float
+) -> list[str]:
+    """Build a panel member's command: no shell, no writes, and the web only when asked."""
+    if member.interface == "claude":
+        tools = (*CLAUDE_READ, *CLAUDE_WEB) if web else CLAUDE_READ
+        command = [
+            "claude", "-p", "--model", member.model, "--restricted", "--strict-mcp-config",
+            "--permission-mode", "dontAsk", "--tools", ",".join(tools),
+            *(("--allowedTools", *CLAUDE_WEB) if web else ()),
+            "--max-budget-usd", str(budget), "--no-session-persistence", "--output-format", "json",
+        ]  # fmt: skip
+    else:
+        tools = COPILOT_RESEARCH if web else COPILOT_READ
+        servers = (
+            ["--allow-all-urls", "--disable-mcp-server", COPILOT_UNUSED_SERVER]
+            if web
+            else ["--disable-builtin-mcps"]
+        )
+        command = [
+            "copilot", "-p", prompt, "--model", member.model,
+            f"--available-tools={tools}", f"--allow-tool={tools}", "--deny-tool=shell", *servers,
+            "--no-custom-instructions", "--no-ask-user", "--no-color", "--output-format=json",
+        ]  # fmt: skip
+    if context:
+        command += ["--add-dir", str(context)]
+    return command
 
 
 def append_row(path: Path, fields: tuple[str, ...], row: dict[str, Any]) -> None:
@@ -346,12 +397,12 @@ def validate_rebuttals(
     return rebuttals
 
 
-def validate_draft(topic_dir: Path) -> None:
+def validate_draft(topic_dir: Path, name: str = "draft.md") -> None:
     """Check that the draft and the claims file agree with each other."""
     claims = {claim["id"]: claim for claim in cc.load_claims(topic_dir / "claims.json")}
-    draft = topic_dir / "draft.md"
+    draft = topic_dir / name
     if not draft.is_file():
-        raise AdviseError("draft.md does not exist")
+        raise AdviseError(f"{name} does not exist")
     text = draft.read_text(encoding="utf-8")
     # Accept [C1] and [C1, C2].
     cited = {
@@ -360,22 +411,120 @@ def validate_draft(topic_dir: Path) -> None:
         for name in re.findall(r"C\d+", group)
     }
     if unknown := sorted(cited - claims.keys()):
-        raise AdviseError(
-            f"draft.md cites claims that do not exist: {', '.join(unknown)}"
-        )
+        raise AdviseError(f"{name} cites claims that do not exist: {', '.join(unknown)}")
     if unused := sorted(
-        name
-        for name, claim in claims.items()
-        if claim["load_bearing"] and name not in cited
+        claim_id
+        for claim_id, claim in claims.items()
+        if claim["load_bearing"] and claim_id not in cited
     ):
-        raise AdviseError(
-            f"draft.md does not cite load-bearing claims: {', '.join(unused)}"
-        )
+        raise AdviseError(f"{name} does not cite load-bearing claims: {', '.join(unused)}")
     if (words := len(text.split())) > MAX_WORDS:
         print(
-            f"  warning: the draft is {words} words, and the limit is {MAX_WORDS}",
+            f"  warning: {name} is {words} words, and the limit is {MAX_WORDS}",
             file=sys.stderr,
         )
+
+
+def _is_probability(value: Any) -> bool:
+    return (
+        isinstance(value, (int, float))
+        and not isinstance(value, bool)
+        and 0 <= value <= 1
+    )
+
+
+def validate_frame(
+    data: Any, forecast: bool, today: dt.date | None = None
+) -> dict[str, Any]:
+    """Check the sub-questions and predictions, and number the predictions."""
+    if not isinstance(data, dict):
+        raise AdviseError("the frame is not an object")
+    subs = data.get("sub_questions")
+    low, high = SUB_QUESTIONS
+    if (
+        not isinstance(subs, list)
+        or not low <= len(subs) <= high
+        or not all(isinstance(item, str) and item.strip() for item in subs)
+    ):
+        raise AdviseError(f"sub_questions must be {low} to {high} non-empty strings")
+    premise = data.get("premise") or ""
+    if not isinstance(premise, str):
+        raise AdviseError("premise must be a string, empty if the question stands")
+    head = {"premise": premise.strip(), "sub_questions": [item.strip() for item in subs]}
+    raw = data.get("predictions") or []
+    if not forecast:
+        if raw:
+            raise AdviseError("predictions belong only to --output forecast or both")
+        return head | {"predictions": []}
+    low, high = PREDICTIONS
+    if not isinstance(raw, list) or not low <= len(raw) <= high:
+        raise AdviseError(f"predictions must be a list of {low} to {high}")
+    predictions = []
+    for number, item in enumerate(raw, 1):
+        label = f"F{number}"
+        fields = _texts(
+            item, ("question", "date", "resolution_source", "base_rate_basis"), label
+        )
+        try:
+            date = dt.date.fromisoformat(fields["date"])
+        except ValueError as error:
+            raise AdviseError(f"{label} date must be YYYY-MM-DD") from error
+        if today and date <= today:
+            raise AdviseError(f"{label} resolves on {date}, which is not in the future")
+        if not _is_probability(item.get("base_rate")):
+            raise AdviseError(f"{label} base_rate must be a number from 0 to 1")
+        predictions.append({"id": label, **fields, "base_rate": item["base_rate"]})
+    return head | {"predictions": predictions}
+
+
+def validate_probabilities(
+    data: dict[str, Any], ids: list[str], label: str
+) -> dict[str, float]:
+    """Check that there is one probability for each prediction and nothing else."""
+    probabilities = data.get("probabilities")
+    if not ids and not probabilities:
+        return {}
+    if not isinstance(probabilities, dict) or set(probabilities) != set(ids):
+        raise AdviseError(
+            f"{label} must give one probability for each of {', '.join(ids) or 'none'}"
+        )
+    for key, value in probabilities.items():
+        if not _is_probability(value):
+            raise AdviseError(f"{label} probability for {key} must be from 0 to 1")
+    return {key: float(probabilities[key]) for key in ids}
+
+
+def validate_challenges(
+    data: dict[str, Any], expected: set[str], claims: dict[str, set[str]], label: str
+) -> list[dict[str, str]]:
+    """Check that every expected claim was attacked once, and every disproof names evidence."""
+    items = data.get("challenges")
+    if not isinstance(items, list) or not all(isinstance(item, dict) for item in items):
+        raise AdviseError(f"{label} challenges is not a list of objects")
+    named = [item.get("claim") for item in items]
+    if len(named) != len(set(named)) or set(named) != expected:
+        raise AdviseError(
+            f"{label} must give one verdict for each of {', '.join(sorted(expected)) or 'none'}"
+        )
+    challenges = []
+    for item in items:
+        verdict = item.get("verdict")
+        if verdict not in VERDICTS:
+            raise AdviseError(f"{label} verdict on {item['claim']} must be disproved or stands")
+        fields = _texts(item, VERDICTS[verdict], f"{label} on {item['claim']}")
+        for position, claim in REFERENCE.findall(fields.get("evidence", "")):
+            if claim not in claims.get(position, set()):
+                raise AdviseError(f"{label} cites {position}:{claim}, which does not exist")
+        challenges.append({"claim": item["claim"], "verdict": verdict, **fields})
+    return challenges
+
+
+def validate_references(text: str, claims: dict[str, set[str]], label: str) -> None:
+    """Check that every [P1:C2] reference names a claim that exists."""
+    for group in re.findall(r"\[(P\d+:C\d+(?:\s*,\s*P\d+:C\d+)*)\]", text):
+        for position, claim in re.findall(r"(P\d+):(C\d+)", group):
+            if claim not in claims.get(position, set()):
+                raise AdviseError(f"{label} cites {position}:{claim}, which does not exist")
 
 
 # Files and git
@@ -412,6 +561,12 @@ def commit(root: Path, path: Path, message: str) -> None:
         )
 
 
+def commit_title(label: str, name: str) -> str:
+    """Name the phase and the topic in a title of at most 80 characters."""
+    title = f"Record {label} for {name}"
+    return title if len(title) <= 80 else title[:79].rstrip("-") + "…"
+
+
 def make_packet(topic_dir: Path, target: Path) -> None:
     """Copy what a reviewer may see. The other review is not in the copy."""
     for name in PACKET:
@@ -446,24 +601,18 @@ def load_responses(
     return validate_responses(read_json(topic_dir / "response.json"), set(findings))
 
 
-def render(topic_dir: Path) -> str:
-    """Build the advisory. No model writes the evidence table or the dissent."""
-    claims = cc.load_claims(topic_dir / "claims.json")
-    checks = read_json(topic_dir / "checks.json")
-    findings = load_reviews(topic_dir)
-    responses = load_responses(topic_dir, findings)
+QUOTE_NOTE = (
+    "`quote-found` means the words are in the source. It does not mean they support the claim."
+)
 
+
+def evidence_table(directory: Path) -> list[str]:
+    """Tabulate each claim with the result of its check."""
+    claims = cc.load_claims(directory / "claims.json")
+    checks = read_json(directory / "checks.json")
+    if not claims:
+        return ["No claims."]
     lines = [
-        (topic_dir / "draft.md").read_text(encoding="utf-8").rstrip(),
-        "",
-        "## Evidence Check",
-        "",
-    ]
-    lines += [
-        "`quote-found` means the words are in the source. It does not mean they support the claim.",
-        "",
-    ]
-    lines += [
         "| Claim | Confidence | Load-bearing | Quote | Command | Source | Date |",
         "|---|---|---|---|---|---|---|",
     ]
@@ -474,6 +623,47 @@ def render(topic_dir: Path) -> str:
             result["evidence"], result["command"]["status"], source.get("location", "-"), source.get("date", "-"),
         )  # fmt: skip
         lines.append("| " + " | ".join(_cell(cell) for cell in cells) + " |")
+    return lines
+
+
+def guessing_note(directories: list[Path]) -> list[str]:
+    """Say first when most load-bearing claims are guesses or failed their check."""
+    weak = total = 0
+    for directory in directories:
+        results = read_json(directory / "checks.json")["results"]
+        for claim in cc.load_claims(directory / "claims.json"):
+            if not claim["load_bearing"]:
+                continue
+            result = results.get(claim["id"]) or {}
+            checked = result.get("evidence") == "quote-found" or (
+                (result.get("command") or {}).get("status") == "passed"
+            )
+            total += 1
+            weak += claim["confidence"] in WEAK_CONFIDENCE or not checked
+    if not total or weak * 2 <= total:
+        return []
+    return [
+        f"**Most of this is guessing:** {weak} of {total} load-bearing claims are marked Guessing "
+        "or Unsourced, or passed no check.",
+        "",
+    ]
+
+
+def render(topic_dir: Path) -> str:
+    """Build the advisory. No model writes the evidence table or the dissent."""
+    findings = load_reviews(topic_dir)
+    responses = load_responses(topic_dir, findings)
+
+    lines = [
+        *guessing_note([topic_dir]),
+        (topic_dir / "draft.md").read_text(encoding="utf-8").rstrip(),
+        "",
+        "## Evidence Check",
+        "",
+        QUOTE_NOTE,
+        "",
+        *evidence_table(topic_dir),
+    ]
 
     upheld = []
     for slot in "ab":
@@ -526,21 +716,117 @@ def confirm_command(claim_id: str, argv: list[str]) -> bool:
     return input("  Run it? Type yes to approve: ").strip().lower() == "yes"
 
 
-class Run:
-    """The phases of one topic."""
+class Flow:
+    """Phases that resume where they stopped.
 
-    def __init__(self, args: argparse.Namespace) -> None:
-        self.topic = args.topic
-        self.dir = ADVICE_DIR / args.topic
+    A phase counts as complete only once the script has validated its output and
+    recorded it in progress.json, so a file left by a failed session is not taken
+    as done. A missing output reruns its phase and every later phase.
+    """
+
+    PHASES: tuple[str, ...] = ()
+    LABELS: dict[str, str] = {}
+
+    def __init__(self, directory: Path, args: argparse.Namespace) -> None:
+        self.dir = directory
+        self.name = directory.name
         self.context = getattr(args, "context", None)
         self.args = args
+
+    def outputs(self, phase: str) -> list[Path]:
+        """Files whose presence shows that a recorded phase is still complete."""
+        return []
+
+    def stale(self, phase: str) -> list[Path]:
+        """Files to remove before a phase reruns because an earlier one did."""
+        return self.outputs(phase)
+
+    def completed(self) -> list[str]:
+        """Phases recorded as complete, in order."""
+        path = self.dir / "progress.json"
+        if not path.is_file():
+            return []
+        recorded = read_json(path).get("completed") or []
+        return [phase for phase in self.PHASES if phase in recorded]
+
+    def mark(self, phase: str) -> None:
+        """Record a phase as complete, and every later phase as not."""
+        index = self.PHASES.index(phase)
+        done = [name for name in self.completed() if self.PHASES.index(name) < index]
+        write_json(self.dir / "progress.json", {"completed": [*done, phase]})
+
+    def pending(self) -> list[str]:
+        """The first phase that is not complete, and every phase after it."""
+        done = set(self.completed())
+        for index, phase in enumerate(self.PHASES):
+            if phase not in done or not all(path.exists() for path in self.outputs(phase)):
+                return list(self.PHASES[index:])
+        return []
+
+    def commit(self, label: str) -> None:
+        if not self.args.no_commit:
+            commit(ROOT, self.dir, commit_title(label, self.name))
+
+    def all(self) -> None:
+        """Run every phase that has not completed."""
+        for position, phase in enumerate(self.pending()):
+            # The first pending phase may resume partial work; later ones start clean.
+            if position:
+                for path in self.stale(phase):
+                    path.unlink(missing_ok=True)
+            getattr(self, phase)()
+            self.mark(phase)
+            self.commit(self.LABELS[phase])
+
+
+class Run(Flow):
+    """The phases of one topic: a draft, two blind reviews, and one revision."""
+
+    PHASES = ("draft", "check", "review", "revise", "recheck", "rebut", "finish")
+    LABELS = {
+        "draft": "draft", "check": "evidence check", "review": "reviews", "revise": "revision",
+        "recheck": "evidence check", "rebut": "rebuttals", "finish": "advisory",
+    }  # fmt: skip
+    FILES = {
+        "draft": ("draft.md", "claims.json"), "check": ("checks.json",),
+        "review": ("review-a.json", "review-b.json"), "revise": ("response.json",),
+        "recheck": ("checks.json",), "finish": ("ADVICE.md",),
+    }  # fmt: skip
+
+    def __init__(self, args: argparse.Namespace) -> None:
+        super().__init__(ADVICE_DIR / args.topic, args)
+        self.topic = args.topic
 
     def _has(self, *names: str) -> bool:
         return all((self.dir / name).is_file() for name in names)
 
-    def _commit(self, label: str) -> None:
-        if not self.args.no_commit:
-            commit(ROOT, self.dir, f"Record {label} for {self.topic}")
+    def _contested_slots(self) -> list[str]:
+        path = self.dir / "response.json"
+        if not path.is_file():
+            return []
+        responses = read_json(path).get("responses") or []
+        return sorted(
+            {
+                item["id"][0].lower()
+                for item in responses
+                if isinstance(item, dict)
+                and item.get("action") == "refute"
+                and isinstance(item.get("id"), str)
+                and item["id"][:1] in ("A", "B")
+            }
+        )
+
+    def outputs(self, phase: str) -> list[Path]:
+        if phase == "rebut":
+            names = tuple(f"rebuttal-{slot}.json" for slot in self._contested_slots())
+        else:
+            names = self.FILES[phase]
+        return [self.dir / name for name in names]
+
+    def stale(self, phase: str) -> list[Path]:
+        if phase == "rebut":
+            return [self.dir / f"rebuttal-{slot}.json" for slot in "ab"]
+        return self.outputs(phase)
 
     def _author(self, phase: str, files: tuple[str, ...], task: str) -> None:
         author = Participant("author", "claude", self.args.author_model)
@@ -579,7 +865,6 @@ class Run:
         )
         self._author("draft", ("draft.md", "claims.json"), task)
         validate_draft(self.dir)
-        self._commit("draft")
 
     def check(self) -> None:
         """Check the evidence without a model."""
@@ -588,7 +873,18 @@ class Run:
         report = cc.check_claims(self.dir, self.context, confirm_command)
         for line in cc.problems(cc.load_claims(self.dir / "claims.json"), report):
             print(f"  {line}")
-        self._commit("evidence check")
+
+    def recheck(self) -> None:
+        """Check the corrected claims."""
+        self.check()
+
+    def check_again(self) -> None:
+        """Check the evidence on request, and bring a finished advisory up to date."""
+        self.check()
+        if "finish" in self.completed() and self._has("ADVICE.md"):
+            (self.dir / "ADVICE.md").write_text(render(self.dir), encoding="utf-8")
+            print(f"  {self.dir / 'ADVICE.md'} now shows these results")
+        self.commit("evidence check")
 
     def _reviewers(self) -> dict[str, Participant]:
         first = Participant("reviewer-a", "claude", self.args.author_model)
@@ -630,7 +926,6 @@ class Run:
             text = self._ask_reviewer(slot, "review", "Task: the Findings section.")
             findings = validate_findings(extract_json(text, "findings"), slot)
             write_json(self.dir / f"review-{slot}.json", {"findings": findings})
-        self._commit("reviews")
 
     def revise(self) -> None:
         """Have the author answer each finding and correct the draft."""
@@ -644,13 +939,13 @@ class Run:
             write_json(self.dir / "response.json", {"responses": []})
         else:
             task = (
-                f"Today is {dt.date.today()}. Task: the Revision section. Answer these findings: {', '.join(findings) or 'none'}.\n"
+                f"Today is {dt.date.today()}. Task: the Revision section. "
+                f"Answer these findings: {', '.join(findings) or 'none'}.\n"
                 f"Use at most {self.args.max_lookups} web searches and page fetches in total."
             )
             self._author("revise", ("draft.md", "claims.json", "response.json"), task)
         load_responses(self.dir, findings)
         validate_draft(self.dir)
-        self._commit("revision")
 
     def rebut(self) -> None:
         """Let each reviewer answer the author's refusals once."""
@@ -679,22 +974,9 @@ class Run:
     def finish(self) -> None:
         """Write the advisory and report the cost."""
         (self.dir / "ADVICE.md").write_text(render(self.dir), encoding="utf-8")
-        self._commit("advisory")
         print(
             f"\nAdvice: {self.dir / 'ADVICE.md'}\n{cost_summary(self.dir / 'state.tsv')}"
         )
-
-    def all(self) -> None:
-        """Run every phase that has not completed."""
-        if not self._has("draft.md", "claims.json"):
-            self.draft()
-        if not self._has("response.json"):
-            self.check()
-            self.review()
-            self.revise()
-        self.check()
-        self.rebut()
-        self.finish()
 
 
 def cost_summary(state: Path) -> str:
@@ -712,7 +994,8 @@ def cost_summary(state: Path) -> str:
         if row["unit"] == "ai-credit" and row["cost"] != "-"
     )
     missing = sum(row["cost"] == "-" for row in rows)
-    text = f"Cost: {usd:.2f} USD and {credits:.2f} AI credits, about {usd + credits * USD_PER_AI_CREDIT:.2f} USD in total"
+    total = usd + credits * USD_PER_AI_CREDIT
+    text = f"Cost: {usd:.2f} USD and {credits:.2f} AI credits, about {total:.2f} USD in total"
     return text + (f". {missing} sessions reported no cost" if missing else "")
 
 
@@ -725,6 +1008,430 @@ def new_topic(topic: str) -> None:
         raise AdviseError(f"{criteria} already exists")
     shutil.copyfile(ROOT / "templates/CRITERIA.md", criteria)
     print(f"Fill in {criteria}, then run: ./advise.py run {topic}")
+
+
+def question_slug(question: str) -> str:
+    """Name a directory after the question: lower-case words joined by hyphens."""
+    ascii_text = unicodedata.normalize("NFKD", question).encode("ascii", "ignore")
+    words = re.findall(r"[a-z0-9]+", ascii_text.decode().lower())
+    if not words:
+        raise AdviseError("the question has no letters or digits to name its directory")
+    slug = words[0][:64]
+    for word in words[1:]:
+        if len(slug) + 1 + len(word) > 64:
+            break
+        slug += "-" + word
+    return slug
+
+
+def family(model: str) -> str:
+    """Guess a model's family from its name, or say that it is unknown."""
+    name = model.lower().rsplit("/", 1)[-1]
+    for label, prefixes in FAMILIES:
+        if name.startswith(prefixes):
+            return label
+    return "unknown"
+
+
+def panel_warnings(panel: list[str]) -> list[str]:
+    """Say where the panel departs from three models of different families."""
+    warnings = []
+    if len(panel) != 3:
+        warnings.append(f"the panel has {len(panel)} models; three are recommended")
+    seen: dict[str, str] = {}
+    for spec in panel:
+        label = family(spec.partition(":")[2])
+        if label == "unknown":
+            warnings.append(f"cannot tell the family of {spec}")
+        elif label in seen:
+            warnings.append(f"{seen[label]} and {spec} look like the same family ({label})")
+        else:
+            seen[label] = spec
+    return warnings
+
+
+def format_frame(frame: dict[str, Any]) -> str:
+    """Show the frame for a person to accept or edit."""
+    lines = [f"Premise: {frame['premise']}"] if frame.get("premise") else []
+    lines.append("Sub-questions:")
+    lines += [f"  {number}. {text}" for number, text in enumerate(frame["sub_questions"], 1)]
+    if frame["predictions"]:
+        lines.append("Predictions:")
+    for item in frame["predictions"]:
+        lines += [
+            f"  {item['id']}. {item['question']}",
+            f"      resolves {item['date']} by {item['resolution_source']}",
+            f"      base rate {item['base_rate']:.2f}: {item['base_rate_basis']}",
+        ]
+    return "\n".join(lines)
+
+
+def open_editor(path: Path) -> None:
+    """Open a file in the person's editor."""
+    editor = os.environ.get("VISUAL") or os.environ.get("EDITOR") or "vi"
+    subprocess.run([*shlex.split(editor), str(path)], check=False)
+
+
+def accept_frame(path: Path, forecast: bool) -> None:
+    """Show the frame until a person accepts it. Without a terminal, stop."""
+    while True:
+        try:
+            frame = validate_frame(read_json(path), forecast, dt.date.today())
+        except AdviseError as error:
+            frame = None
+            print(f"\n{path.name}: {error}")
+        else:
+            write_json(path, frame)
+            print("\n" + format_frame(frame))
+        if not sys.stdin.isatty():
+            raise AdviseError(
+                f"the frame needs a person to accept it: edit {path} if needed, "
+                "then repeat the command in a terminal"
+            )
+        choice = input("Accept, edit, or quit? [a/e/q] ").strip().lower()
+        if choice == "a" and frame:
+            return
+        if choice == "e":
+            open_editor(path)
+        elif choice == "q":
+            raise AdviseError(f"the frame was not accepted; {path} is kept for next time")
+
+
+class Ask(Flow):
+    """An open question: framed, answered alone by each model, attacked once, summarised."""
+
+    PHASES = ("frame", "independent", "check", "disprove", "summary", "result")
+    LABELS = {
+        "frame": "accepted frame", "independent": "independent positions",
+        "check": "evidence check", "disprove": "disproof", "summary": "summary", "result": "result",
+    }  # fmt: skip
+    MEMBER_FILES = {
+        "independent": ("position.md", "claims.json", "initial.json"),
+        "check": ("checks.json",),
+        "disprove": ("final.json",),
+    }
+
+    def __init__(
+        self, directory: Path, settings: dict[str, Any], args: argparse.Namespace
+    ) -> None:
+        super().__init__(directory, args)
+        self.question = settings["question"]
+        self.output = settings["output"]
+        self.specs = list(settings["panel"])
+        self.panel = [
+            Participant(f"p{number}", *spec.split(":", 1))
+            for number, spec in enumerate(self.specs, 1)
+        ]
+        self.forecast = self.output in ("forecast", "both")
+
+    def outputs(self, phase: str) -> list[Path]:
+        if phase in self.MEMBER_FILES:
+            return [
+                self.dir / member.name / name
+                for member in self.panel
+                for name in self.MEMBER_FILES[phase]
+            ]
+        return [self.dir / {"frame": "frame.json", "summary": "summary.md", "result": "RESULT.md"}[phase]]
+
+    @staticmethod
+    def label(member: Participant) -> str:
+        return member.name.upper()
+
+    def _frame(self) -> dict[str, Any]:
+        return validate_frame(read_json(self.dir / "frame.json"), self.forecast)
+
+    def _ids(self) -> list[str]:
+        return [item["id"] for item in self._frame()["predictions"]]
+
+    def _question_text(self) -> str:
+        wanted = {
+            "forecast": "a forecast: a probability for each prediction in frame.json",
+            "suggestion": "a suggestion: what the reader should do",
+            "both": "a forecast (a probability for each prediction in frame.json) and a suggestion",
+        }[self.output]
+        return f"# Question\n\n{self.question}\n\n## Output\n\nThe reader wants {wanted}.\n"
+
+    def _task(self, section: str, web: bool, extra: str = "") -> str:
+        lines = [f"Today is {dt.date.today()}. Task: the {section} section. Output: {self.output}."]
+        if self.context:
+            lines.append(f"The context directory is {self.context}. Read it; do not write to it.")
+        if web:
+            lines.append(
+                f"Use at most {self.args.max_lookups} web searches and page fetches in total."
+            )
+        if extra:
+            lines.append(extra)
+        return "\n".join(lines)
+
+    def _session(
+        self, member: Participant, phase: str, task: str, files: dict[str, Any], web: bool
+    ) -> str:
+        """Run one panel session in a fresh directory holding only the named files."""
+        parts = [
+            (ROOT / "roles/panel.md").read_text(encoding="utf-8"),
+            task,
+            (ROOT / "templates/CLAIMS.md").read_text(encoding="utf-8"),
+            (ROOT / "instructions/written_language_instructions.md").read_text(encoding="utf-8"),
+        ]
+        prompt = "\n\n".join(parts)
+        with tempfile.TemporaryDirectory(prefix="advice-panel-") as temporary:
+            packet = Path(temporary)
+            (packet / "QUESTION.md").write_text(self._question_text(), encoding="utf-8")
+            for name, source in files.items():
+                target = packet / name
+                target.parent.mkdir(parents=True, exist_ok=True)
+                if isinstance(source, Path) and source.is_dir():
+                    shutil.copytree(source, target)
+                elif isinstance(source, Path):
+                    shutil.copy2(source, target)
+                else:
+                    write_json(target, source)
+            command = panel_command(member, prompt, web, self.context, self.args.max_usd)
+            return run_agent(member, command, prompt, packet, self.dir, phase).text
+
+    def frame(self) -> None:
+        """Have the first model propose sub-questions and predictions, then ask a person."""
+        path = self.dir / "frame.json"
+        if not path.is_file():
+            text = self._session(
+                self.panel[0], "frame", self._task("Frame", web=True), {}, web=True
+            )
+            data = extract_json(text, "sub_questions")
+            write_json(path, validate_frame(data, self.forecast, dt.date.today()))
+        accept_frame(path, self.forecast)
+
+    def independent(self) -> None:
+        """Have each model research and answer alone."""
+        frame, ids = self._frame(), self._ids()
+        for member in self.panel:
+            folder = self.dir / member.name
+            if (folder / "initial.json").is_file():
+                continue
+            text = self._session(
+                member, "independent", self._task("Position", web=True),
+                {"frame.json": frame}, web=True,
+            )  # fmt: skip
+            data = extract_json(text, "position")
+            position = _texts(data, ("position",), member.name)["position"]
+            probabilities = validate_probabilities(data, ids, member.name)
+            folder.mkdir(exist_ok=True)
+            write_json(folder / "claims.json", {"claims": data.get("claims")})
+            (folder / "position.md").write_text(position + "\n", encoding="utf-8")
+            validate_draft(folder, "position.md")
+            write_json(folder / "initial.json", {"probabilities": probabilities})
+
+    def check(self) -> None:
+        """Check every model's evidence without a model."""
+        for member in self.panel:
+            folder = self.dir / member.name
+            print(f"check: {self.label(member)}: fetching sources and looking for each quote")
+            report = cc.check_claims(folder, self.context, confirm_command)
+            for line in cc.problems(cc.load_claims(folder / "claims.json"), report):
+                print(f"  {line}")
+
+    def check_again(self) -> None:
+        """Check the evidence on request, and bring a finished result up to date."""
+        self.check()
+        if "result" in self.completed() and (self.dir / "RESULT.md").is_file():
+            (self.dir / "RESULT.md").write_text(self.render(), encoding="utf-8")
+            print(f"  {self.dir / 'RESULT.md'} now shows these results")
+        self.commit("evidence check")
+
+    def disprove(self) -> None:
+        """Have each model try to disprove every load-bearing claim of the other positions."""
+        frame, ids = self._frame(), self._ids()
+        files: dict[str, Any] = {"frame.json": frame}
+        claims: dict[str, set[str]] = {}
+        bearing: dict[str, set[str]] = {}
+        for member in self.panel:
+            folder, label = self.dir / member.name, self.label(member)
+            for name in ("position.md", "claims.json", "checks.json", "initial.json", "sources"):
+                if (folder / name).exists():
+                    files[f"positions/{label}/{name}"] = folder / name
+            loaded = cc.load_claims(folder / "claims.json")
+            claims[label] = {claim["id"] for claim in loaded}
+            bearing[label] = {f"{label}:{claim['id']}" for claim in loaded if claim["load_bearing"]}
+        for member in self.panel:
+            folder, own = self.dir / member.name, self.label(member)
+            if (folder / "final.json").is_file():
+                continue
+            expected = set().union(*(names for label, names in bearing.items() if label != own))
+            task = self._task(
+                "Disprove", web=False,
+                extra=f"Your own position is {own}. Attack each of: {', '.join(sorted(expected)) or 'none'}.",
+            )  # fmt: skip
+            data = extract_json(self._session(member, "disprove", task, files, web=False), "challenges")
+            challenges = validate_challenges(data, expected, claims, member.name)
+            final = _texts(data, ("position", "changed"), member.name)
+            unresolved = data.get("unresolved")
+            if not isinstance(unresolved, str):
+                raise AdviseError(f"{member.name} unresolved must be a string, empty if none")
+            validate_references(final["position"], claims, member.name)
+            probabilities = validate_probabilities(data, ids, member.name)
+            write_json(
+                folder / "final.json",
+                {
+                    "challenges": challenges, **final, "unresolved": unresolved.strip(),
+                    "probabilities": probabilities,
+                },
+            )  # fmt: skip
+
+    def summary(self) -> None:
+        """Have the first model summarise the final positions, unnamed."""
+        files: dict[str, Any] = {"frame.json": self._frame()}
+        for member in self.panel:
+            files[f"final/{self.label(member)}.json"] = self.dir / member.name / "final.json"
+        text = self._session(
+            self.panel[0], "summary", self._task("Summary", web=False), files, web=False
+        ).strip()
+        if not text:
+            raise AdviseError("the summary is empty")
+        (self.dir / "summary.md").write_text(text + "\n", encoding="utf-8")
+
+    def render(self) -> str:
+        """Build the result. No model writes the figures, the evidence, or the dissent."""
+        frame = self._frame()
+        initial = {m.name: read_json(self.dir / m.name / "initial.json")["probabilities"] for m in self.panel}
+        final = {m.name: read_json(self.dir / m.name / "final.json") for m in self.panel}
+        premise = [f"**Premise:** {frame['premise']}", ""] if frame.get("premise") else []
+        lines = [
+            f"# {self.question}", "",
+            *guessing_note([self.dir / member.name for member in self.panel]), *premise,
+            f"Output: {self.output}. Panel: {', '.join(self.specs)}. Written {dt.date.today()}.", "",
+            (self.dir / "summary.md").read_text(encoding="utf-8").rstrip(), "",
+        ]  # fmt: skip
+        if frame["predictions"]:
+            lines += render_predictions(frame["predictions"], self.panel, self.specs, initial, final)
+        lines += render_disproof(self.dir, self.panel, final)
+        lines += ["## Unresolved Disagreement", ""]
+        for member, spec in zip(self.panel, self.specs):
+            item = final[member.name]
+            lines += [f"### {self.label(member)}: {spec}", ""]
+            lines += [f"> {line}" for line in (item["unresolved"] or "None stated.").splitlines()]
+            lines += ["", f"**What changed its mind:** {_cell(item['changed'])}", ""]
+        lines += ["## Evidence Check", "", QUOTE_NOTE, ""]
+        for member, spec in zip(self.panel, self.specs):
+            lines += [f"### {self.label(member)}: {spec}", "", *evidence_table(self.dir / member.name), ""]
+        return "\n".join(lines).rstrip() + "\n"
+
+    def result(self) -> None:
+        """Write the result and report the cost."""
+        (self.dir / "RESULT.md").write_text(self.render(), encoding="utf-8")
+        print(f"\nResult: {self.dir / 'RESULT.md'}\n{cost_summary(self.dir / 'state.tsv')}")
+
+
+def _tested(evidence: str, directory: Path) -> str:
+    """Say what the evidence check found for each claim the evidence cites."""
+    found = []
+    for position, claim in REFERENCE.findall(evidence):
+        results = read_json(directory / position.lower() / "checks.json")["results"]
+        result = results.get(claim) or {}
+        command = (result.get("command") or {}).get("status", "none")
+        found.append(f"{position}:{claim} {result.get('evidence', '-')}, command {command}")
+    return "; ".join(found) or "no checked claim cited: model judgement"
+
+
+def render_disproof(
+    directory: Path, panel: list[Participant], final: dict[str, dict[str, Any]]
+) -> list[str]:
+    """List every claim a model disproved, with what the evidence check says about the disproof."""
+    total = disproved = 0
+    rows = []
+    for member in panel:
+        for item in final[member.name]["challenges"]:
+            total += 1
+            if item["verdict"] != "disproved":
+                continue
+            disproved += 1
+            cells = (
+                item["claim"], Ask.label(member), item["because"], item["instead"], item["risk"],
+                item["evidence"], _tested(item["evidence"], directory),
+            )  # fmt: skip
+            rows.append("| " + " | ".join(_cell(cell) for cell in cells) + " |")
+    lines = [
+        "## Disproof", "",
+        f"{disproved} of {total} attempts to disprove a load-bearing claim succeeded in the attacker's view.",
+        "The last column is the evidence check on what the attacker cited; agreement between models is not evidence.",
+        "",
+    ]  # fmt: skip
+    if rows:
+        lines += [
+            "| Claim | Attacked by | Because | Instead | Risk | Evidence | Tested |",
+            "|---|---|---|---|---|---|---|",
+            *rows,
+            "",
+        ]
+    return lines
+
+
+def _spread(values: list[float]) -> str:
+    return f"{statistics.median(values):.2f} ({min(values):.2f} to {max(values):.2f})"
+
+
+def render_predictions(
+    predictions: list[dict[str, Any]],
+    panel: list[Participant],
+    specs: list[str],
+    initial: dict[str, dict[str, float]],
+    final: dict[str, dict[str, Any]],
+) -> list[str]:
+    """Tabulate each prediction with the median and range before and after the disprove pass."""
+    lines = [
+        "## Predictions", "",
+        "Median across the panel, with the range in brackets.", "",
+        "| ID | Prediction | Resolves | Resolution source | Base rate | Before | After |",
+        "|---|---|---|---|---|---|---|",
+    ]  # fmt: skip
+    for item in predictions:
+        before = [initial[m.name][item["id"]] for m in panel]
+        after = [final[m.name]["probabilities"][item["id"]] for m in panel]
+        cells = (
+            item["id"], item["question"], item["date"], item["resolution_source"],
+            f"{item['base_rate']:.2f}", _spread(before), _spread(after),
+        )  # fmt: skip
+        lines.append("| " + " | ".join(_cell(cell) for cell in cells) + " |")
+    lines += ["", "| ID | " + " | ".join(_cell(spec) for spec in specs) + " |"]
+    lines.append("|---|" + "---|" * len(specs))
+    for item in predictions:
+        cells = [
+            f"{initial[m.name][item['id']]:.2f} to {final[m.name]['probabilities'][item['id']]:.2f}"
+            for m in panel
+        ]
+        lines.append(f"| {item['id']} | " + " | ".join(cells) + " |")
+    return [*lines, ""]
+
+
+def start_ask(args: argparse.Namespace) -> Ask:
+    """Create the question's directory, or resume it with the same settings."""
+    question = " ".join(args.question.split())
+    directory = ADVICE_DIR / question_slug(question)
+    settings = {"question": question, "output": args.output, "panel": args.panel}
+    path = directory / "ask.json"
+    if path.is_file():
+        saved = read_json(path)
+        if saved.get("question") != question:
+            raise AdviseError(
+                f"{directory} holds another question, {saved.get('question')!r}: reword this one"
+            )
+        if [saved.get("output"), saved.get("panel")] != [args.output, args.panel]:
+            raise AdviseError(
+                f"{directory} was started with --output {saved.get('output')} and "
+                f"{' '.join('--with ' + spec for spec in saved.get('panel') or [])}: "
+                "repeat those, or delete the directory to start again"
+            )
+    elif directory.exists() and any(directory.iterdir()):
+        raise AdviseError(f"{directory} already holds a topic for 'run'")
+    else:
+        directory.mkdir(parents=True, exist_ok=True)
+        write_json(path, settings | {"created": dt.date.today().isoformat()})
+    print(f"ask: {directory}")
+    return Ask(directory, settings, args)
+
+
+def load_ask(topic: str, args: argparse.Namespace) -> Ask:
+    """Open an existing question by its directory name."""
+    directory = ADVICE_DIR / topic
+    return Ask(directory, read_json(directory / "ask.json"), args)
 
 
 def decide(args: argparse.Namespace) -> None:
@@ -751,7 +1458,7 @@ def decide(args: argparse.Namespace) -> None:
     }
     append_row(DECISIONS, DECISION_FIELDS, row | {"recheck": args.recheck.isoformat()})
     if not args.no_commit:
-        commit(ROOT, DECISIONS, f"Record decision for {args.topic}")
+        commit(ROOT, DECISIONS, commit_title("decision", args.topic))
 
 
 def report(today: dt.date) -> str:
@@ -798,12 +1505,20 @@ def model_name(value: str) -> str:
     return value
 
 
-def reviewer_spec(value: str) -> str:
+def participant_spec(value: str) -> str:
     """Accept interface:model."""
     interface, _, model = value.partition(":")
     if interface not in ("claude", "copilot"):
         raise argparse.ArgumentTypeError("use claude:MODEL or copilot:MODEL")
     return f"{interface}:{model_name(model)}"
+
+
+def question_text(value: str) -> str:
+    """Accept a question of reasonable length."""
+    text = " ".join(value.split())
+    if not text or len(text) > MAX_QUESTION_CHARS:
+        raise argparse.ArgumentTypeError(f"give a question of 1 to {MAX_QUESTION_CHARS} characters")
+    return text
 
 
 def directory(value: str) -> Path:
@@ -829,7 +1544,7 @@ def positive(kind: type) -> Any:
 def build_parser() -> argparse.ArgumentParser:
     """Define the command line."""
     parser = argparse.ArgumentParser(
-        description="Produce advice whose evidence has been checked."
+        description="Put a question to several models, or produce advice whose evidence has been checked."
     )
     commands = parser.add_subparsers(dest="command", required=True)
 
@@ -843,16 +1558,41 @@ def build_parser() -> argparse.ArgumentParser:
     reads.add_argument(
         "--context",
         type=directory,
-        help="directory the advice is about; readable by the author",
+        help="directory the question or advice is about; models may read it, not write it",
     )
 
+    limits = argparse.ArgumentParser(add_help=False)
+    limits.add_argument(
+        "--max-lookups",
+        type=positive(int),
+        default=20,
+        help="web lookups each researching session is told to stay under",
+    )
+    limits.add_argument(
+        "--max-usd",
+        type=positive(float),
+        default=5.0,
+        help="enforced limit for each Claude Code session",
+    )
+
+    ask = commands.add_parser(
+        "ask",
+        parents=[writes, reads, limits],
+        help="put an open question to 2 to 4 models: frame, research alone, one disprove pass",
+    )
+    ask.add_argument("question", type=question_text)
+    ask.add_argument(
+        "--with", dest="panel", action="append", type=participant_spec, required=True,
+        metavar="INTERFACE:MODEL", help="a panel member; give 2 to 4, ideally 3 from different families",
+    )  # fmt: skip
+    ask.add_argument("--output", choices=OUTPUTS, default="both")
     commands.add_parser(
         "new", parents=[topic], help="create a topic and its criteria file"
     )
     run = commands.add_parser(
         "run",
-        parents=[topic, writes, reads],
-        help="run every phase that has not completed",
+        parents=[topic, writes, reads, limits],
+        help="advice on a concrete decision: draft, two blind reviews, one revision",
     )
     run.add_argument(
         "--author-model",
@@ -860,25 +1600,13 @@ def build_parser() -> argparse.ArgumentParser:
         default=os.environ.get("CLAUDE_MODEL", "opus"),
     )
     run.add_argument(
-        "--second-reviewer", type=reviewer_spec, default=os.environ.get("ADVICE_SECOND_REVIEWER"),
+        "--second-reviewer", type=participant_spec, default=os.environ.get("ADVICE_SECOND_REVIEWER"),
         metavar="INTERFACE:MODEL", help="a strong model from another family, for example copilot:MODEL",
     )  # fmt: skip
-    run.add_argument(
-        "--max-lookups",
-        type=positive(int),
-        default=20,
-        help="web lookups the author is told to stay under",
-    )
-    run.add_argument(
-        "--max-usd",
-        type=positive(float),
-        default=5.0,
-        help="enforced limit for each author session",
-    )
     commands.add_parser(
         "check",
         parents=[topic, writes, reads],
-        help="check the evidence again, without a model",
+        help="check the evidence of a topic or question again, without a model",
     )
     decision = commands.add_parser(
         "decide", parents=[topic, writes], help="record what was done with the advice"
@@ -902,12 +1630,28 @@ def fail(message: object) -> NoReturn:
     raise SystemExit(1)
 
 
+def check_panel(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
+    """Refuse a panel that cannot disagree, and warn about a weak one."""
+    low, high = PANEL_SIZE
+    if not low <= len(args.panel) <= high:
+        parser.error(f"ask needs {low} to {high} --with")
+    if len({spec.lower() for spec in args.panel}) != len(args.panel):
+        parser.error("each --with must name a different model")
+    if args.context and ADVICE_DIR.resolve().is_relative_to(args.context):
+        parser.error("--context must not contain the advice directory: models would read each other's work")
+    for warning in panel_warnings(args.panel):
+        print(f"warning: {warning}", file=sys.stderr)
+
+
 def main() -> None:
     """Run one command."""
     parser = build_parser()
     args = parser.parse_args()
     try:
-        if args.command == "new":
+        if args.command == "ask":
+            check_panel(parser, args)
+            start_ask(args).all()
+        elif args.command == "new":
             new_topic(args.topic)
         elif args.command == "run":
             if not args.second_reviewer:
@@ -916,7 +1660,10 @@ def main() -> None:
                 parser.error("the second reviewer must not be the author's model")
             Run(args).all()
         elif args.command == "check":
-            Run(args).check()
+            if (ADVICE_DIR / args.topic / "ask.json").is_file():
+                load_ask(args.topic, args).check_again()
+            else:
+                Run(args).check_again()
         elif args.command == "decide":
             decide(args)
         else:

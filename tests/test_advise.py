@@ -230,6 +230,328 @@ class TopicTest(unittest.TestCase):
         self.assertIn("1 sessions reported no cost", text)
 
 
+class ProgressTest(TopicTest):
+    def run_for(self):
+        args = advise.build_parser().parse_args(
+            ["run", "t", "--second-reviewer", "copilot:m", "--no-commit"]
+        )
+        with mock.patch.object(advise, "ADVICE_DIR", self.root / "advice"):
+            return advise.Run(args)
+
+    def test_a_file_without_a_record_is_not_complete(self):
+        flow = self.run_for()
+        self.assertEqual(flow.pending()[0], "draft")
+        flow.mark("draft")
+        flow.mark("check")
+        self.assertEqual(flow.pending()[0], "review")
+
+    def test_a_missing_output_reruns_its_phase_and_later_ones(self):
+        self.respond("accept")
+        (self.topic / "ADVICE.md").write_text("x")
+        flow = self.run_for()
+        for phase in flow.PHASES:
+            flow.mark(phase)
+        self.assertEqual(flow.pending(), [])
+        (self.topic / "review-a.json").unlink()
+        self.assertEqual(flow.pending(), ["review", "revise", "recheck", "rebut", "finish"])
+
+    def test_marking_an_earlier_phase_forgets_later_ones(self):
+        flow = self.run_for()
+        for phase in ("draft", "check", "review"):
+            flow.mark(phase)
+        flow.mark("draft")
+        self.assertEqual(flow.completed(), ["draft"])
+
+    def test_a_stopped_run_reruns_with_fresh_later_outputs(self):
+        flow = self.run_for()
+        flow.mark("draft")
+        calls = []
+        for phase in flow.PHASES[1:]:
+            setattr(flow, phase, lambda phase=phase: calls.append(
+                (phase, sorted(path.name for path in flow.dir.glob("review-*.json")))
+            ))  # fmt: skip
+        flow.all()
+        self.assertEqual(calls[0], ("check", ["review-a.json", "review-b.json"]))
+        self.assertEqual(calls[1], ("review", []))
+
+    def test_check_brings_a_finished_advisory_up_to_date(self):
+        self.respond("accept")
+        (self.topic / "ADVICE.md").write_text("stale")
+        flow = self.run_for()
+        for phase in flow.PHASES:
+            flow.mark(phase)
+        checks = json.loads((self.topic / "checks.json").read_text())
+        with (
+            mock.patch.object(advise.cc, "check_claims", return_value=checks),
+            mock.patch("builtins.print"),
+        ):
+            flow.check_again()
+        self.assertIn("## Evidence Check", (self.topic / "ADVICE.md").read_text())
+
+
+def prediction(number):
+    return {
+        "question": f"Will thing {number} happen?",
+        "date": "2099-01-01",
+        "resolution_source": "https://example.com",
+        "base_rate": 0.25,
+        "base_rate_basis": "Comparable releases.",
+    }
+
+
+FRAME = {
+    "premise": "",
+    "sub_questions": ["a", "b", "c"],
+    "predictions": [prediction(n) for n in range(5)],
+}
+IDS = [f"F{n}" for n in range(1, 6)]
+
+
+class AskCommandTest(unittest.TestCase):
+    def test_slug(self):
+        cases = {
+            "What is the future of Linux security?": "what-is-the-future-of-linux-security",
+            "Säkerhet i Linux": "sakerhet-i-linux",
+        }
+        for question, slug in cases.items():
+            self.assertEqual(advise.question_slug(question), slug)
+        self.assertLessEqual(len(advise.question_slug("word " * 40)), 64)
+        self.assertRegex(advise.question_slug("x" * 99), advise.TOPIC_PATTERN)
+        with self.assertRaises(advise.AdviseError):
+            advise.question_slug("???")
+
+    def test_panel_size_and_duplicates(self):
+        parser = advise.build_parser()
+        claude, gpt = ["--with", "claude:opus"], ["--with", "copilot:gpt-6"]
+        for panel in (claude, claude + claude, claude + ["--with", "claude:OPUS"],
+                      claude + gpt + ["--with", "copilot:a", "--with", "copilot:b", "--with", "copilot:c"]):
+            args = parser.parse_args(["ask", "q", *panel])
+            with self.subTest(panel=panel), mock.patch("sys.stderr"):
+                with self.assertRaises(SystemExit):
+                    advise.check_panel(parser, args)
+        with mock.patch("sys.stderr"):
+            advise.check_panel(parser, parser.parse_args(["ask", "q", *claude, *gpt]))
+        with mock.patch("sys.stderr"), self.assertRaises(SystemExit):
+            parser.parse_args(["ask", "q", *claude, "--with", "copilot:auto"])
+
+    def test_panel_warnings(self):
+        warnings = advise.panel_warnings(["claude:opus", "copilot:claude-sonnet-5.5"])
+        self.assertTrue(any("three are recommended" in item for item in warnings))
+        self.assertTrue(any("same family (anthropic)" in item for item in warnings))
+        self.assertEqual(
+            advise.panel_warnings(["claude:opus", "copilot:gpt-6", "copilot:gemini-3"]), []
+        )
+
+    def test_research_has_web_and_no_shell_or_write(self):
+        for interface in ("claude", "copilot"):
+            member = advise.Participant("p1", interface, "m")
+            command = advise.panel_command(member, "prompt", True, Path("/c"), 1.0)
+            text = " ".join(command).lower()
+            with self.subTest(interface=interface):
+                self.assertIn("web", text)
+                for tool in ("bash", "edit", "write", "allow-all-tools", "allow-all-paths"):
+                    self.assertNotIn(tool, text)
+                self.assertEqual(command[-2:], ["--add-dir", "/c"])
+        copilot = advise.panel_command(advise.Participant("p", "copilot", "m"), "p", True, None, 1)
+        self.assertIn("--deny-tool=shell", copilot)
+        self.assertIn(advise.COPILOT_UNUSED_SERVER, copilot)
+        self.assertNotIn("--disable-builtin-mcps", copilot)
+
+    def test_disprove_pass_has_no_web(self):
+        for interface in ("claude", "copilot"):
+            member = advise.Participant("p1", interface, "m")
+            text = " ".join(advise.panel_command(member, "prompt", False, None, 1.0)).lower()
+            with self.subTest(interface=interface):
+                for tool in ("web", "bash", "edit", "write", "allow-all"):
+                    self.assertNotIn(tool, text)
+
+
+class FrameTest(unittest.TestCase):
+    def test_valid_frame_is_numbered(self):
+        frame = advise.validate_frame(FRAME, True, dt.date(2026, 1, 1))
+        self.assertEqual([item["id"] for item in frame["predictions"]], IDS)
+
+    def test_bad_frames(self):
+        today = dt.date(2026, 1, 1)
+        bad = (
+            FRAME | {"sub_questions": ["a", "b"]},
+            FRAME | {"predictions": FRAME["predictions"][:4]},
+            FRAME | {"predictions": [prediction(0) | {"date": "2025-01-01"}] * 5},
+            FRAME | {"predictions": [prediction(0) | {"base_rate": True}] * 5},
+            FRAME | {"predictions": [prediction(0) | {"resolution_source": ""}] * 5},
+        )
+        for frame in bad:
+            with self.subTest(frame=frame), self.assertRaises(advise.AdviseError):
+                advise.validate_frame(frame, True, today)
+        with self.assertRaises(advise.AdviseError):
+            advise.validate_frame(FRAME, False, today)
+        advise.validate_frame(FRAME | {"predictions": []}, False, today)
+
+    def test_probabilities(self):
+        good = {"probabilities": dict.fromkeys(IDS, 0.5)}
+        self.assertEqual(advise.validate_probabilities(good, IDS, "p1")["F1"], 0.5)
+        self.assertEqual(advise.validate_probabilities({}, [], "p1"), {})
+        for bad in (
+            {"probabilities": dict.fromkeys(IDS[:4], 0.5)},
+            {"probabilities": dict.fromkeys(IDS, 1.5)},
+            {"probabilities": dict.fromkeys(IDS, False)},
+        ):
+            with self.subTest(bad=bad), self.assertRaises(advise.AdviseError):
+                advise.validate_probabilities(bad, IDS, "p1")
+
+    def test_references(self):
+        advise.validate_references("x [P1:C1, P2:C2]", {"P1": {"C1"}, "P2": {"C2"}}, "p1")
+        with self.assertRaises(advise.AdviseError):
+            advise.validate_references("x [P1:C9]", {"P1": {"C1"}}, "p1")
+
+    def test_frame_needs_a_person(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "frame.json"
+            advise.write_json(path, FRAME)
+            with mock.patch("sys.stdin") as stdin, mock.patch("builtins.print"):
+                stdin.isatty.return_value = False
+                with self.assertRaisesRegex(advise.AdviseError, "terminal"):
+                    advise.accept_frame(path, True)
+
+
+class ChallengeTest(unittest.TestCase):
+    CLAIMS = {"P1": {"C1"}, "P2": {"C1", "C2"}}
+
+    def test_every_claim_gets_one_verdict_and_disproof_needs_evidence(self):
+        stands = {"claim": "P2:C1", "verdict": "stands", "reason": "Held."}
+        disproved = {
+            "claim": "P2:C2", "verdict": "disproved", "because": "b", "instead": "i",
+            "risk": "r", "evidence": "P1:C1",
+        }  # fmt: skip
+        expected = {"P2:C1", "P2:C2"}
+        found = advise.validate_challenges(
+            {"challenges": [stands, disproved]}, expected, self.CLAIMS, "p1"
+        )
+        self.assertEqual([item["verdict"] for item in found], ["stands", "disproved"])
+        for bad in (
+            [stands],
+            [stands, stands],
+            [stands, disproved | {"evidence": ""}],
+            [stands, disproved | {"evidence": "P1:C9"}],
+            [stands, disproved | {"verdict": "unsure"}],
+        ):
+            with self.subTest(bad=bad), self.assertRaises(advise.AdviseError):
+                advise.validate_challenges({"challenges": bad}, expected, self.CLAIMS, "p1")
+
+
+class AlignmentTest(TopicTest):
+    def test_guessing_comes_first_only_when_it_is_most(self):
+        self.respond("accept")
+        self.assertTrue(advise.render(self.topic).startswith("**Most of this is guessing:** 1 of 1"))
+        claim = {"id": "C1", "text": "x", "confidence": "Certain", "load_bearing": True}
+        claim["check"] = {"argv": ["true"], "expect": ""}
+        advise.write_json(self.topic / "claims.json", {"claims": [claim]})
+        checks = {"C1": {"evidence": "unsourced", "command": {"status": "passed"}}}
+        advise.write_json(self.topic / "checks.json", {"results": checks})
+        self.assertTrue(advise.render(self.topic).startswith("# Advice"))
+
+    def test_commit_titles_fit_80_characters(self):
+        title = advise.commit_title("independent positions", "w" * 64)
+        self.assertLessEqual(len(title), 80)
+        self.assertEqual(advise.commit_title("draft", "t"), "Record draft for t")
+
+    def test_premise_is_shown_first(self):
+        frame = advise.validate_frame(FRAME | {"premise": "It assumes X."}, True)
+        self.assertTrue(advise.format_frame(frame).startswith("Premise: It assumes X."))
+        with self.assertRaises(advise.AdviseError):
+            advise.validate_frame(FRAME | {"premise": 3}, True)
+
+
+class AskFlowTest(unittest.TestCase):
+    """Run every phase with replies supplied by the test instead of agents."""
+
+    PANEL = ["claude:opus", "copilot:gpt-6", "copilot:gemini-3"]
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.advice = Path(temporary.name) / "advice"
+        self.sessions = []
+        self.prompts = {}
+
+    def reply(self, member, command, prompt, cwd, topic_dir, phase):
+        files = sorted(str(path.relative_to(cwd)) for path in Path(cwd).rglob("*") if path.is_file())
+        text = "\n".join((Path(cwd) / name).read_text() for name in files)
+        self.sessions.append({"phase": phase, "member": member.name, "files": files, "text": text})
+        if phase == "disprove":
+            self.prompts[member.name] = prompt
+        claim = {"id": "C1", "text": "x", "confidence": "Unsourced", "load_bearing": True}
+        number = int(member.name[1:])
+        data = {
+            "frame": FRAME,
+            "independent": {
+                "position": f"## Answers\n\nPosition {number} [C1].",
+                "claims": [claim],
+                "probabilities": dict.fromkeys(IDS, number / 10),
+            },
+            "disprove": {
+                "challenges": [
+                    {"claim": f"P{other}:C1", "verdict": "disproved", "because": "Too broad.",
+                     "instead": "Narrower.", "risk": "Overreach.", "evidence": f"P{number}:C1"}
+                    if other == 1 else
+                    {"claim": f"P{other}:C1", "verdict": "stands", "reason": "Tried; it held."}
+                    for other in (1, 2, 3) if other != number
+                ],
+                "position": "Final [P2:C1].", "probabilities": dict.fromkeys(IDS, 0.4),
+                "changed": f"Nothing, said {member.name}.", "unresolved": f"Doubt held by {member.name}.",
+            },
+        }.get(phase)  # fmt: skip
+        return advise.Reply(json.dumps(data) if data else "Rain is likely.\n\n## Where the Evidence Points\n\nAll.")
+
+    def test_every_phase(self):
+        parser = advise.build_parser()
+        panel = [item for spec in self.PANEL for item in ("--with", spec)]
+        args = parser.parse_args(["ask", "Will it rain?", *panel, "--no-commit"])
+        with (
+            mock.patch.object(advise, "ADVICE_DIR", self.advice),
+            mock.patch.object(advise, "run_agent", self.reply),
+            mock.patch.object(advise, "cost_summary", return_value="Cost: 0"),
+            mock.patch("sys.stdin") as stdin,
+            mock.patch("builtins.input", return_value="a"),
+            mock.patch("builtins.print"),
+        ):
+            stdin.isatty.return_value = True
+            advise.start_ask(args).all()
+            again = advise.start_ask(args)
+            self.assertEqual(again.pending(), [])
+
+        phases = [(item["phase"], item["member"]) for item in self.sessions]
+        self.assertEqual(phases[0], ("frame", "p1"))
+        self.assertEqual(phases[-1], ("summary", "p1"))
+        for item in self.sessions:
+            for spec in self.PANEL:
+                self.assertNotIn(spec.partition(":")[2], item["text"])
+            if item["phase"] == "independent":
+                self.assertEqual(item["files"], ["QUESTION.md", "frame.json"])
+        attacks = [item for item in self.sessions if item["phase"] == "disprove"]
+        self.assertIn("positions/P3/checks.json", attacks[0]["files"])
+        self.assertIn("Attack each of: P2:C1, P3:C1.", attacks[0]["text"] + self.prompts["p1"])
+
+        result = (self.advice / "will-it-rain" / "RESULT.md").read_text()
+        self.assertIn("| F1 | Will thing 0 happen? |", result)
+        self.assertIn("0.20 (0.10 to 0.30) | 0.40 (0.40 to 0.40) |", result)
+        self.assertIn("> Doubt held by p2.", result)
+        self.assertIn("2 of 6 attempts to disprove", result)
+        row = "| P1:C1 | P2 | Too broad. | Narrower. | Overreach. | P2:C1 | P2:C1 unsourced, command none |"
+        self.assertIn(row, result)
+        self.assertIn("### P3: copilot:gemini-3", result)
+        self.assertTrue(result.startswith("# Will it rain?\n\n**Most of this is guessing:** 3 of 3"))
+
+    def test_resume_refuses_different_settings(self):
+        parser = advise.build_parser()
+        first = parser.parse_args(["ask", "q?", "--with", "claude:opus", "--with", "copilot:m"])
+        other = parser.parse_args(["ask", "q?", "--with", "claude:opus", "--with", "copilot:n"])
+        with mock.patch.object(advise, "ADVICE_DIR", self.advice), mock.patch("builtins.print"):
+            advise.start_ask(first)
+            with self.assertRaisesRegex(advise.AdviseError, "repeat those"):
+                advise.start_ask(other)
+
+
 class CommitTest(unittest.TestCase):
     def test_other_staged_work_is_left_alone(self):
         with tempfile.TemporaryDirectory() as temporary:

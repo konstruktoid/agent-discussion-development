@@ -300,8 +300,8 @@ def fetch_url(url: str) -> str:
             body = response.read(MAX_SOURCE_BYTES + 1)
             kind = response.headers.get_content_type()
             charset = response.headers.get_content_charset() or "utf-8"
-    except (OSError, ValueError) as error:
-        raise SourceError(f"fetch failed: {error}") from error
+    except (OSError, ValueError, http.client.HTTPException) as error:
+        raise SourceError(f"fetch failed: {error!r}") from error
     if len(body) > MAX_SOURCE_BYTES:
         raise SourceError("source is larger than the size limit")
     if kind == "application/pdf" or body.startswith(b"%PDF-"):

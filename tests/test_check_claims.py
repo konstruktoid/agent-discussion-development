@@ -163,6 +163,19 @@ class SourceTest(unittest.TestCase):
                 cc.fetch_url("https://example.com/")
         self.assertIn(cc._PinnedHTTPSHandler, build.call_args.args)
 
+    def test_a_cut_off_response_is_a_source_error(self):
+        import http.client
+
+        for error in (http.client.IncompleteRead(b"te", 2), http.client.RemoteDisconnected("closed")):
+            with (
+                self.subTest(error=type(error).__name__),
+                mock.patch("urllib.request.build_opener") as build,
+                self.resolve("93.184.216.34"),
+            ):
+                build.return_value.open.return_value.__enter__.return_value.read.side_effect = error
+                with self.assertRaises(cc.SourceError):
+                    cc.fetch_url("https://example.com/")
+
     def test_unreadable_paths_are_source_errors(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

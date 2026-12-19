@@ -156,6 +156,19 @@ class SourceTest(unittest.TestCase):
             connection.connect()
         connect.assert_not_called()
 
+    def test_a_direct_connection_never_goes_unpinned_behind_a_proxy_setting(self):
+        connection = cc._PinnedHTTPSConnection("example.com", 443, context=mock.Mock())
+        with (
+            mock.patch("socket.getaddrinfo", side_effect=OSError("no name")),
+            mock.patch("urllib.request.getproxies", return_value={"https": "http://proxy:3128"}),
+            mock.patch("http.client.HTTPSConnection.connect") as unpinned,
+            mock.patch("socket.create_connection") as connect,
+            self.assertRaises(cc.SourceError),
+        ):
+            connection.connect()
+        unpinned.assert_not_called()
+        connect.assert_not_called()
+
     def test_fetch_uses_the_pinned_handler(self):
         with mock.patch("urllib.request.build_opener") as build, self.resolve("93.184.216.34"):
             build.return_value.open.side_effect = OSError("stop")

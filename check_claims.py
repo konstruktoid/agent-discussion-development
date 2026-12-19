@@ -207,22 +207,25 @@ def html_to_text(markup: str) -> str:
     return "".join(extractor.parts)
 
 
-def _resolve_public(host: str, port: int) -> str | None:
+def _resolve_public(host: str, port: int, direct: bool = False) -> str | None:
     """Return the first address of a host after checking that all are public.
 
-    None means a proxy is configured and will resolve the name instead.
+    None means a proxy is configured and will resolve the name instead. A direct
+    connection never gets None: it must reach an address that was checked.
     """
     try:
         found = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
     except OSError as error:
         # Behind a proxy, the proxy resolves the name and this host may not.
-        if urllib.request.getproxies().get("https"):
+        if not direct and urllib.request.getproxies().get("https"):
             return None
         raise SourceError(f"cannot resolve {host}") from error
+    if not found:
+        raise SourceError(f"cannot resolve {host}")
     for entry in found:
         if not ipaddress.ip_address(entry[4][0]).is_global:
             raise SourceError(f"{host} resolves to a non-public address")
-    return found[0][4][0] if found else None
+    return found[0][4][0]
 
 
 def validate_url(url: str) -> str | None:
@@ -248,10 +251,11 @@ class _PinnedHTTPSConnection(http.client.HTTPSConnection):
     """Connect to the address that was checked, but verify the certificate for the name."""
 
     def connect(self) -> None:
-        address = None if self._tunnel_host else _resolve_public(self.host, self.port)
-        if address is None:
+        # Only a proxy tunnel may connect unpinned: the proxy, not this host, resolves the name.
+        if self._tunnel_host:
             super().connect()
             return
+        address = _resolve_public(self.host, self.port, direct=True)
         sock = socket.create_connection(
             (address, self.port), self.timeout, self.source_address
         )

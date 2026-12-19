@@ -252,6 +252,16 @@ class CheckTest(unittest.TestCase):
                 report = self.check(item, approve=True)
                 self.assertEqual(report["results"]["C1"]["command"]["status"], status)
 
+    def test_command_output_goes_to_a_separate_file_not_checks_json(self):
+        item = claim(check={"argv": [sys.executable, "-c", "print('kernel 7.0')"], "expect": "kernel"})
+        report = self.check(item, approve=True)
+        self.assertNotIn("output", report["results"]["C1"]["command"])
+        self.assertNotIn("kernel 7.0", (self.topic / "checks.json").read_text())
+        written = json.loads((self.topic / cc.COMMAND_OUTPUT).read_text())
+        self.assertIn("kernel 7.0", written["C1"])
+        self.check(claim())
+        self.assertFalse((self.topic / cc.COMMAND_OUTPUT).exists())
+
     def test_argv_does_not_reach_a_shell(self):
         item = claim(check={"argv": ["echo", "$(id)"], "expect": "$(id)"})
         report = self.check(item, approve=True)

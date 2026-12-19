@@ -647,9 +647,15 @@ def write_json(path: Path, data: Any) -> None:
 
 
 def commit(root: Path, path: Path, message: str) -> None:
-    """Commit one path and leave anything else the operator has staged alone."""
+    """Commit one path and leave anything else the operator has staged alone.
+
+    Nothing is committed when git ignores the path, and command output is never committed.
+    """
     git = ["git", "-C", str(root)]
-    subprocess.run([*git, "add", "--", str(path)], check=True)
+    if subprocess.run([*git, "check-ignore", "-q", "--", str(path)], check=False).returncode == 0:
+        print(f"not committed: git ignores {path}; to keep it in history, add it with git add -f")
+        return
+    subprocess.run([*git, "add", "--", str(path), f":(exclude,glob)**/{cc.COMMAND_OUTPUT}"], check=True)
     if subprocess.run(
         [*git, "diff", "--cached", "--quiet", "--", str(path)], check=False
     ).returncode:

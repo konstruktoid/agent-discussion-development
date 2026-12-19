@@ -1040,6 +1040,36 @@ class CommitTest(unittest.TestCase):
             )
             self.assertEqual(git("diff", "--cached", "--name-only"), ["other.txt"])
 
+    def test_command_output_is_never_committed(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            subprocess.run(["git", "-C", temporary, "init", "-q"], check=True)
+            subprocess.run(["git", "-C", temporary, "config", "user.name", "t"], check=True)
+            subprocess.run(["git", "-C", temporary, "config", "user.email", "t@example.com"], check=True)
+            (root / "topic" / "p1").mkdir(parents=True)
+            (root / "topic" / "checks.json").write_text("{}")
+            (root / "topic" / "command-output.json").write_text('{"C1": "secret"}')
+            (root / "topic" / "p1" / "command-output.json").write_text('{"C1": "secret"}')
+            advise.commit(root, root / "topic", "Record check")
+            listed = subprocess.run(
+                ["git", "-C", temporary, "ls-tree", "-r", "--name-only", "HEAD"],
+                check=True, capture_output=True, text=True,
+            ).stdout.split()  # fmt: skip
+            self.assertEqual(listed, ["topic/checks.json"])
+
+    def test_an_ignored_path_is_not_committed_and_does_not_fail(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            subprocess.run(["git", "-C", temporary, "init", "-q"], check=True)
+            (root / ".gitignore").write_text("topic/\n")
+            (root / "topic").mkdir()
+            (root / "topic" / "draft.md").write_text("x")
+            with mock.patch("builtins.print") as shown:
+                advise.commit(root, root / "topic", "Record draft")
+            self.assertIn("git ignores", shown.call_args.args[0])
+            log = subprocess.run(["git", "-C", temporary, "log"], capture_output=True, text=True, check=False)
+            self.assertNotEqual(log.returncode, 0)
+
 
 if __name__ == "__main__":
     unittest.main()

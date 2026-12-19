@@ -33,6 +33,8 @@ FETCH_TIMEOUT = 30
 COMMAND_TIMEOUT = 600
 MAX_SOURCE_BYTES = 20_000_000
 OUTPUT_TAIL = 2_000
+# Written next to checks.json and never committed: a command can print any file it can read.
+COMMAND_OUTPUT = "command-output.json"
 
 # A shorter quote, such as a bare figure, matches by accident.
 MIN_QUOTE_CHARS = 20
@@ -419,6 +421,7 @@ def check_claims(
 
     texts: dict[tuple[str, str], str | SourceError] = {}
     results: dict[str, Any] = {}
+    outputs: dict[str, str] = {}
     for claim in claims:
         result: dict[str, Any] = {
             "evidence": "unsourced",
@@ -450,7 +453,15 @@ def check_claims(
                 result["command"] = run_check(
                     claim["id"], check, context or Path(scratch), confirm, sandbox_available()
                 )
+            # Command output can hold anything the command could read, so it stays out of checks.json.
+            if output := result["command"].pop("output", None):
+                outputs[claim["id"]] = output
         results[claim["id"]] = result
+
+    output_file = topic_dir / COMMAND_OUTPUT
+    output_file.unlink(missing_ok=True)
+    if outputs:
+        output_file.write_text(json.dumps(outputs, indent=2) + "\n", encoding="utf-8")
 
     report = {"claims_sha256": hashlib.sha256(raw).hexdigest(), "results": results}
     (topic_dir / "checks.json").write_text(

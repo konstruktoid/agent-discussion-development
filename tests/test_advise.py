@@ -347,6 +347,31 @@ class ProgressTest(TopicTest):
             later.recall_context()
         self.assertEqual(later.context, context.resolve())
 
+    def test_a_run_without_a_context_rechecks_commands_in_scratch_but_not_file_sources(self):
+        claim = {"id": "C1", "text": "x", "confidence": "Likely", "load_bearing": True}
+        claim["check"] = {"argv": ["echo", "hi"], "expect": "hi"}
+        advise.write_json(self.topic / "claims.json", {"claims": [claim]})
+        with mock.patch.object(advise, "ROOT", self.root), mock.patch("builtins.print"):
+            flow = self.run_for()
+            flow.remember_context()
+            self.assertIn("context", flow.progress())
+            self.assertIsNone(flow.progress()["context"])
+            later = self.run_for()
+            later.recall_context()
+            self.assertIsNone(later.context)
+            # A later run with a context is not forgotten by one without.
+            (self.root / "context").mkdir()
+            flow.context = self.root / "context"
+            flow.remember_context()
+            flow.context = None
+            flow.remember_context()
+            self.assertEqual(flow.progress()["context"], "context")
+            flow.save_progress(context=None)
+            claim["source"] = {"type": "file", "location": "a.txt", "date": "undated", "quote": "q" * 20}
+            advise.write_json(self.topic / "claims.json", {"claims": [claim]})
+            with self.assertRaisesRegex(advise.AdviseError, "pass --context"):
+                self.run_for().recall_context()
+
     def test_a_retried_revision_reads_the_saved_warnings(self):
         advise.write_json(self.topic / "problems.json", {"problems": ["C1 (load-bearing): unsourced"]})
         claims = json.loads((self.topic / "claims.json").read_text())

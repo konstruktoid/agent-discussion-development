@@ -883,13 +883,16 @@ class Flow:
         return [self.dir / "claims.json"]
 
     def remember_context(self) -> None:
-        """Record the context directory, relative to the repository, for a later check."""
+        """Record the context directory, relative to the repository, or that the run had none."""
         if self.context:
             self.save_progress(context=os.path.relpath(self.context, ROOT))
+        elif "context" not in self.progress():
+            self.save_progress(context=None)
 
     def recall_context(self) -> None:
         """Use the recorded context when none was given, and stop if a check needs one."""
-        recorded = self.progress().get("context")
+        progress = self.progress()
+        recorded = progress.get("context")
         if not self.context and recorded:
             self.context = (ROOT / recorded).resolve()
             if not self.context.is_dir():
@@ -897,13 +900,17 @@ class Flow:
             print(f"check: using the recorded context {recorded}")
         if self.context:
             return
+        # A run recorded as having no context ran its commands in a scratch directory, and can again.
+        scratch = "context" in progress
         for path in self.claim_files():
             for claim in cc.load_claims(path):
-                if (claim.get("source") or {}).get("type") == "file" or claim.get("check"):
+                if (claim.get("source") or {}).get("type") == "file" or (claim.get("check") and not scratch):
                     raise AdviseError(
                         f"{claim['id']} in {path.relative_to(self.dir)} needs the context directory "
                         "it was checked with: pass --context"
                     )
+        if scratch:
+            print("check: this run had no context, so commands run in a scratch directory")
 
     def commit(self, label: str) -> None:
         if not self.args.no_commit:

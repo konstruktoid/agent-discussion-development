@@ -210,13 +210,13 @@ def author_command(
     return command
 
 
-def reviewer_command(reviewer: Participant, prompt: str) -> list[str]:
+def reviewer_command(reviewer: Participant, prompt: str, budget: float) -> list[str]:
     """Build a reviewer's command: read-only, no shell, no web, no servers."""
     if reviewer.interface == "claude":
         return [
             "claude", "-p", "--model", reviewer.model, "--restricted", "--strict-mcp-config",
             "--permission-mode", "dontAsk", "--tools", ",".join(CLAUDE_READ),
-            "--no-session-persistence", "--output-format", "json",
+            "--max-budget-usd", str(budget), "--no-session-persistence", "--output-format", "json",
         ]  # fmt: skip
     return [
         "copilot", "-p", prompt, "--model", reviewer.model,
@@ -1011,7 +1011,7 @@ class Run(Flow):
                 write_json(packet / name, data)
             return run_agent(
                 reviewer,
-                reviewer_command(reviewer, prompt),
+                reviewer_command(reviewer, prompt, self.args.max_usd),
                 prompt,
                 packet,
                 self.dir,

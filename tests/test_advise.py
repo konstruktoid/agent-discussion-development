@@ -71,10 +71,16 @@ class CommandTest(unittest.TestCase):
     def test_reviewers_have_no_shell_web_or_write_tool(self):
         for interface in ("claude", "copilot"):
             reviewer = advise.Participant("reviewer", interface, "m")
-            command = " ".join(advise.reviewer_command(reviewer, "prompt")).lower()
+            command = " ".join(advise.reviewer_command(reviewer, "prompt", 2.5)).lower()
             for tool in ("bash", "shell", "web", "edit", "write", "allow-all"):
                 with self.subTest(interface=interface, tool=tool):
                     self.assertNotIn(tool, command)
+
+    def test_claude_reviewers_get_the_spending_limit(self):
+        claude = advise.reviewer_command(advise.Participant("r", "claude", "m"), "p", 2.5)
+        self.assertEqual(claude[claude.index("--max-budget-usd") + 1], "2.5")
+        copilot = advise.reviewer_command(advise.Participant("r", "copilot", "m"), "p", 2.5)
+        self.assertNotIn("--max-budget-usd", copilot)
 
     def test_author_has_no_shell_and_writes_named_files_only(self):
         author = advise.Participant("author", "claude", "m")

@@ -8,8 +8,8 @@ in `README.md`.
 | Component | Needed for |
 |-----------|------------|
 | Python 3.11 or later | Everything. No packages. |
-| `claude` | The author and the first reviewer. Must support `--restricted`; its flags were read from version 2.1.353. |
-| `copilot` | A second reviewer on that interface. |
+| `claude` | The author, the first reviewer, and `claude:` panel members. Must support `--restricted`; its flags were read from version 2.1.353. |
+| `copilot` | A second reviewer or a panel member on that interface. Its flags were read from version 1.0.129. |
 | `git` | One commit per phase. Not needed with `--no-commit`. |
 | `pdftotext` | Sources that are PDF files. Without it they are `source-unreadable`. |
 
@@ -19,11 +19,22 @@ Each interface must already be signed in. The script does not handle credentials
 
 | Command | Effect |
 |---------|--------|
+| `ask "QUESTION" --with I:M --with I:M` | Runs every phase of the question that has not completed, then writes `RESULT.md`. |
 | `new TOPIC` | Creates `advice/TOPIC/CRITERIA.md`. |
 | `run TOPIC` | Runs every phase that has not completed, then writes `ADVICE.md`. |
-| `check TOPIC` | Fetches the sources again and repeats the checks. No model is involved. |
+| `check TOPIC` | Fetches the sources again and repeats the checks, for a topic or a question's directory. No model is involved. A finished `ADVICE.md` or `RESULT.md` is rewritten with the new results. |
 | `decide TOPIC applied\|rejected\|deferred` | Appends to `advice/DECISIONS.tsv`. `applied` requires `--url`. `--recheck` is always required. |
 | `report` | Totals the decisions and lists the topics whose recheck date has passed. |
+
+| Option of `ask` | Meaning |
+|-----------------|---------|
+| `--with INTERFACE:MODEL` | A panel member. 2 to 4, all different. The first also writes the frame and the summary. `auto` is refused. |
+| `--output forecast\|suggestion\|both` | Default `both`. |
+| `--context DIR` | Readable by every model. It must not contain `advice/`, or the models could read each other's positions. |
+| `--max-lookups N`, `--max-usd N`, `--no-commit` | As for `run`. `--max-usd` applies to each Claude Code session; Copilot sessions have no enforced limit. |
+
+The frame is shown in the terminal. Type `a` to accept it, `e` to edit `frame.json` in `$VISUAL` or
+`$EDITOR`, or `q` to stop and keep it. Without a terminal the run stops before any research.
 
 | Option of `run` | Meaning |
 |-----------------|---------|
@@ -31,11 +42,14 @@ Each interface must already be signed in. The script does not handle credentials
 | `--author-model MODEL` | Used by the author and the first reviewer. Default `CLAUDE_MODEL`, then `opus`. |
 | `--context DIR` | The directory the advice is about. The author can read it, `file` sources resolve inside it, and approved commands run in it. |
 | `--max-lookups N` | Web lookups the author is told to stay under. Default 20. An instruction, not a limit. |
-| `--max-usd N` | Spending limit for each author session, enforced by Claude Code. Default 5. |
+| `--max-usd N` | Spending limit for each Claude Code session, enforced by Claude Code. Default 5. |
 | `--no-commit` | Leaves the files uncommitted. |
 
-A stopped run continues when repeated. To redo a phase, delete its output first. `run` checks the
-evidence twice and asks about each command both times, because the claims can change in between.
+A stopped run continues when repeated. A phase counts as complete only after the script has
+validated its output and recorded it in `progress.json`, so a file left by a failed session is not
+taken as done. To redo a phase, delete one of its outputs: that phase reruns, and every later phase
+reruns from scratch, because it depended on the old output. `run` checks the evidence twice and asks
+about each command both times, because the claims can change in between.
 
 ## Permissions
 
@@ -43,6 +57,15 @@ evidence twice and asks about each command both times, because the claims can ch
 |---------|-----|--------|
 | Author | Search and fetch the web, read the topic and context directories, write the files named for the phase | Run commands, write `checks.json` or a review, use MCP servers |
 | Reviewer | Read a temporary copy of the criteria, draft, claims, checks, and sources | Run commands, use the web, write files, see the other review |
+| Panel member, frame and research | Search and fetch the web, read a temporary copy of the question and frame, read the context directory | Run commands, write files, see another member's work |
+| Panel member, disprove pass and summary | Read a temporary copy of the positions, checks, and sources, read the context directory | Run commands, use the web, write files |
+
+Panel members reply with JSON, and the script writes their files after validating them. For Copilot
+research, web search is served by the built-in GitHub MCP server, so that server stays on and the
+other built-in server, `githubiq`, is turned off. Only `view`, `grep`, `glob`, `web_search`, and
+`web_fetch` are available to the model; the server's GitHub tools are not, and the shell is denied.
+Every other Copilot session turns off all built-in servers. Copilot still starts servers from your
+own MCP configuration, but their tools are not made available.
 
 The earlier format gave both participants a shell and unrestricted web access, and each read what the
 other wrote. A page that carried instructions could therefore reach two sessions able to run
@@ -58,6 +81,20 @@ zero. In the earlier format the analyst's research was refused for a whole run b
 
 ## Files
 
+In a question's directory:
+
+| File | Written by | Committed |
+|------|------------|-----------|
+| `ask.json` | Script: the question, the output, and the panel | Yes |
+| `frame.json` | First model, then you | Yes |
+| `pN/position.md`, `pN/claims.json`, `pN/initial.json`, `pN/final.json` | Script, from member N's replies | Yes |
+| `pN/checks.json` | Script | Yes |
+| `pN/sources/` | Script | No |
+| `summary.md` | First model | Yes |
+| `RESULT.md` | Script | Yes |
+| `progress.json`, `state.tsv` | Script | Yes |
+| `.logs/` | Script. Full transcripts, mode 0700. | No |
+
 In `advice/TOPIC/`:
 
 | File | Written by | Committed |
@@ -69,6 +106,7 @@ In `advice/TOPIC/`:
 | `review-a.json`, `review-b.json`, `rebuttal-a.json`, `rebuttal-b.json` | Script, from the reply | Yes |
 | `ADVICE.md` | Script | Yes |
 | `state.tsv` | Script, one row per session, including failed ones | Yes |
+| `progress.json` | Script, the phases that completed | Yes |
 | `.logs/` | Script. Full transcripts, mode 0700. | No |
 
 A commit covers the topic directory only, so other staged work is not included.
@@ -103,15 +141,18 @@ It is an estimate: included credits and plan discounts are not considered.
   try to make it send file contents out in a URL. Use a context directory whose contents are public.
 - Reviewers have no web access, so they cannot find evidence the author missed. They can report that
   an option or an assumption was not examined.
-- The script fetches HTTPS URLs that resolve to public addresses. The address can change between the
-  lookup and the connection, so do not rely on this to protect internal services.
+- The script fetches HTTPS URLs that resolve to public addresses, and connects to the address it
+  checked. Behind an HTTPS proxy the proxy resolves the name, and the check does not apply.
+- Researching models fetch pages themselves, outside this check. Copilot research runs with
+  `--allow-all-urls`. Use a machine whose network gives no access worth protecting.
 - A page that needs a browser, a sign-in, or JavaScript is `source-unreadable` or `quote-missing`.
-- Copilot's path restriction allows the system temporary directory by default. Only one reviewer's copy
-  exists there at a time.
+- Copilot's path restriction allows the system temporary directory by default. Only one session's copy
+  exists there at a time, and sessions run one after another.
 - A reply that does not match the expected structure stops the run. Its transcript is in `.logs/`, and
   repeating the run repeats that session.
-- The script cannot tell whether two models belong to different families. It refuses only an identical
-  one.
+- The script guesses a model's family from its name, and warns when two look alike or one is unknown.
+  It refuses only an identical one.
+- The disprove pass labels positions `P1`, `P2`, but a model may recognise its own style or another's.
 
 ## Tests
 
@@ -119,6 +160,6 @@ It is an estimate: included credits and plan discounts are not considered.
 python3 -m unittest discover -s tests
 ```
 
-The tests start no agent. They cover parsing, validation, the checks, the reviewers' copy, the tool
-lists, and commit scope. They do not show that an interface honours its permission options or that the
+The tests start no agent. They cover parsing, validation, the checks, the reviewers' and panel's
+copies, the tool lists, phase completion, every `ask` phase with supplied replies, and commit scope. They do not show that an interface honours its permission options or that the
 advice is any good.

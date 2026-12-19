@@ -595,7 +595,7 @@ class PositionTest(unittest.TestCase):
             claim["load_bearing"] = True
             self.assertEqual(
                 advise.Ask._accept_position(data, folder, []),
-                {"probabilities": {}, "base_rates": {}, "resolved": {}},
+                {"probabilities": {}, "base_rates": {}, "resolved": {}, "settings": []},
             )
 
     CLAIMS = {
@@ -738,6 +738,82 @@ class SummaryTest(unittest.TestCase):
                 with self.assertRaisesRegex(advise.AdviseError, "must be Markdown"):
                     ask.summary()
             self.assertFalse((Path(temporary) / "summary.md").exists())
+
+    def test_the_summary_gets_the_benchmark_coverage_and_the_claim_statuses(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            ask = make_ask(temporary)
+            settings = [{"name": "s", "coverage": {"DISA": {"status": "required", "claim": "C1", "version": "V1R3"}}}]
+            for member in ask.panel:
+                (Path(temporary) / member.name).mkdir()
+                advise.write_json(Path(temporary) / member.name / "final.json", {"replies": []})
+                advise.write_json(Path(temporary) / member.name / "disproof.json", {"challenges": []})
+                advise.write_json(Path(temporary) / member.name / "initial.json", {"settings": settings})
+            advise.write_json(Path(temporary) / "frame.json", FRAME | {"benchmarks": ["DISA"]})
+            sent = {}
+            with mock.patch.object(ask, "_session", side_effect=lambda *a, **k: sent.update(a[3]) or "Summary."):
+                ask.summary()
+            self.assertEqual(sent["settings-coverage.json"]["settings"][0]["coverage"]["DISA"][0]["status"], "required")
+            self.assertEqual(sent["claim-status.json"], {})
+
+
+class SettingsTest(unittest.TestCase):
+    BENCHMARKS = ["CIS", "DISA STIG"]
+    CLAIMS = {
+        "C1": {"id": "C1", "load_bearing": True, "source": {"type": "url"}},
+        "C2": {"id": "C2", "load_bearing": True, "check": {"argv": ["true"]}},
+        "C3": {"id": "C3", "load_bearing": False, "source": {"type": "url"}},
+        "C4": {"id": "C4", "load_bearing": True, "confidence": "Unsourced"},
+    }
+
+    def setting(self, **changes):
+        cis = {"status": "not_required", "claim": "C1", "version": "RHEL 10 v1.0.1"}
+        disa = {"status": "required", "claim": "C2", "version": "RHEL 10 STIG V1R3"}
+        return {"settings": [{"name": "init_on_free=1", "coverage": {"CIS": cis, "DISA STIG": disa} | changes}]}
+
+    def test_every_benchmark_needs_a_status_a_load_bearing_sourced_claim_and_an_edition(self):
+        found = advise.validate_settings(self.setting(), self.BENCHMARKS, self.CLAIMS, "p1")
+        self.assertEqual(found[0]["coverage"]["DISA STIG"]["claim"], "C2")
+        unknown = self.setting(CIS={"status": "unknown"})
+        self.assertEqual(advise.validate_settings(unknown, self.BENCHMARKS, self.CLAIMS, "p1")[0]["coverage"]["CIS"],
+                         {"status": "unknown"})  # fmt: skip
+        for bad in (
+            {"settings": [{"name": "x", "coverage": {"CIS": {"status": "required", "claim": "C1", "version": "v"}}}]},
+            self.setting(CIS={"status": "maybe", "claim": "C1", "version": "v"}),
+            self.setting(CIS={"status": "required", "claim": "C3", "version": "v"}),
+            self.setting(CIS={"status": "required", "claim": "C4", "version": "v"}),
+            self.setting(CIS={"status": "required", "claim": "C9", "version": "v"}),
+            self.setting(CIS={"status": "required", "claim": "C1"}),
+            {"settings": "none"},
+            {},
+        ):
+            with self.subTest(bad=bad), self.assertRaises(advise.AdviseError):
+                advise.validate_settings(bad, self.BENCHMARKS, self.CLAIMS, "p1")
+        self.assertEqual(advise.validate_settings({}, [], self.CLAIMS, "p1"), [])
+        self.assertEqual(advise.validate_settings({"settings": []}, self.BENCHMARKS, self.CLAIMS, "p1"), [])
+
+    def test_a_setting_one_model_shows_as_required_is_reported_as_disputed(self):
+        panel = [advise.Participant("p1", "copilot", "gpt-6"), advise.Participant("p2", "claude", "opus")]
+        beyond = {"status": "not_required", "claim": "C1", "version": "DISA RHEL 10 V1R3"}
+        required = {"status": "required", "claim": "C2", "version": "DISA RHEL 10 V1R3, V-281303"}
+        initial = {
+            "p1": {"settings": [{"name": "init_on_free=1", "coverage": {"DISA STIG": beyond}}]},
+            "p2": {"settings": [{"name": "Init_on_free=1", "coverage": {"DISA STIG": required}}]},
+        }
+        rows = advise.settings_coverage(panel, initial)
+        self.assertEqual(len(rows), 1)
+        self.assertTrue(rows[0]["disputed"])
+        text = "\n".join(advise.render_settings(["DISA STIG"], rows))
+        self.assertIn("not required per P1:C1 (DISA RHEL 10 V1R3)", text)
+        self.assertIn("required per P2:C2 (DISA RHEL 10 V1R3, V-281303)", text)
+        self.assertIn("| yes |", text)
+        self.assertIn("A setting any model shows as required is not beyond that benchmark", text)
+
+    def test_the_frame_names_the_benchmarks(self):
+        data = {"sub_questions": ["a?", "b?", "c?"], "benchmarks": [" CIS ", "DISA STIG", "CIS"]}
+        self.assertEqual(advise.validate_frame(data, False)["benchmarks"], ["CIS", "DISA STIG"])
+        self.assertEqual(advise.validate_frame({"sub_questions": ["a?", "b?", "c?"]}, False)["benchmarks"], [])
+        with self.assertRaises(advise.AdviseError):
+            advise.validate_frame(data | {"benchmarks": "CIS"}, False)
 
 
 class UnsupportedTest(unittest.TestCase):

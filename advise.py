@@ -463,7 +463,18 @@ def validate_frame(
     premise = data.get("premise") or ""
     if not isinstance(premise, str):
         raise AdviseError("premise must be a string, empty if the question stands")
-    head = {"premise": premise.strip(), "sub_questions": [item.strip() for item in subs]}
+    named = data.get("benchmarks") or []
+    if (
+        not isinstance(named, list)
+        or len(named) > 6
+        or not all(isinstance(item, str) and item.strip() for item in named)
+    ):
+        raise AdviseError("benchmarks must be a list of up to 6 non-empty strings, empty if the question names none")
+    head = {
+        "premise": premise.strip(),
+        "sub_questions": [item.strip() for item in subs],
+        "benchmarks": list(dict.fromkeys(item.strip() for item in named)),
+    }
     raw = data.get("predictions") or []
     if not forecast:
         if raw:
@@ -486,6 +497,50 @@ def validate_frame(
             raise AdviseError(f"{label} resolves on {date}, which is not in the future")
         predictions.append({"id": label, **fields})
     return head | {"predictions": predictions}
+
+
+COVERAGE = ("required", "not_required", "unknown")
+
+
+def validate_settings(
+    data: dict[str, Any], benchmarks: list[str], claims: dict[str, dict[str, Any]], label: str
+) -> list[dict[str, Any]]:
+    """Check that each proposed setting says, per benchmark, whether it is required, and cites the claim."""
+    items = data.get("settings")
+    if not benchmarks:
+        return []
+    if not isinstance(items, list) or not all(isinstance(item, dict) for item in items):
+        raise AdviseError(
+            f"{label} must list the settings it proposes, each with its coverage by {', '.join(benchmarks)}; "
+            "an empty list if it proposes none"
+        )
+    settings = []
+    for item in items:
+        name = item.get("name")
+        coverage = item.get("coverage")
+        if not isinstance(name, str) or not name.strip():
+            raise AdviseError(f"{label} has a setting without a name")
+        if not isinstance(coverage, dict) or set(coverage) != set(benchmarks):
+            raise AdviseError(f"{label} setting {name} must give its coverage by each of {', '.join(benchmarks)}")
+        entries = {}
+        for benchmark in benchmarks:
+            entry = coverage[benchmark]
+            status = entry.get("status") if isinstance(entry, dict) else None
+            if status not in COVERAGE:
+                raise AdviseError(f"{label} setting {name}, {benchmark}: status must be one of {', '.join(COVERAGE)}")
+            if status == "unknown":
+                entries[benchmark] = {"status": status}
+                continue
+            where = f"setting {name}, {benchmark}"
+            _evidence_claim(claims, entry.get("claim"), where, label)
+            if not claims[entry["claim"]].get("load_bearing"):
+                raise AdviseError(f"{label} {where} must cite a load-bearing claim, so that the others can attack it")
+            version = entry.get("version")
+            if not isinstance(version, str) or not version.strip():
+                raise AdviseError(f"{label} {where} must name the edition checked, such as RHEL 10 STIG V1R3")
+            entries[benchmark] = {"status": status, "claim": entry["claim"], "version": version.strip()}
+        settings.append({"name": name.strip(), "coverage": entries})
+    return settings
 
 
 def validate_probabilities(
@@ -1234,6 +1289,8 @@ def panel_warnings(panel: list[str]) -> list[str]:
 def format_frame(frame: dict[str, Any]) -> str:
     """Show the frame for a person to accept or edit."""
     lines = [f"Premise: {frame['premise']}"] if frame.get("premise") else []
+    if frame.get("benchmarks"):
+        lines.append(f"Benchmarks: {', '.join(frame['benchmarks'])}")
     lines.append("Sub-questions:")
     lines += [f"  {number}. {text}" for number, text in enumerate(frame["sub_questions"], 1)]
     if frame["predictions"]:
@@ -1419,12 +1476,15 @@ class Ask(Flow):
                 continue
             initial = self._reply(
                 member, "independent", self._task("Position", web=True), {"frame.json": frame},
-                True, "position", lambda data, folder=folder: self._accept_position(data, folder, ids),
+                True, "position",
+                lambda data, folder=folder: self._accept_position(data, folder, ids, frame["benchmarks"]),
             )  # fmt: skip
             write_json(folder / "initial.json", initial)
 
     @staticmethod
-    def _accept_position(data: dict[str, Any], folder: Path, ids: list[str]) -> dict[str, Any]:
+    def _accept_position(
+        data: dict[str, Any], folder: Path, ids: list[str], benchmarks: list[str] | None = None
+    ) -> dict[str, Any]:
         """Write a position and its claims once they agree with each other."""
         position = _texts(data, ("position",), folder.name)["position"]
         probabilities = validate_probabilities(data, ids, folder.name)
@@ -1438,7 +1498,8 @@ class Ask(Flow):
         by_id = {claim["id"]: claim for claim in claims}
         rates = validate_base_rates(data, ids, by_id, folder.name)
         resolved = validate_resolved(data, ids, by_id, folder.name)
-        return {"probabilities": probabilities, "base_rates": rates, "resolved": resolved}
+        settings = validate_settings(data, benchmarks or [], by_id, folder.name)
+        return {"probabilities": probabilities, "base_rates": rates, "resolved": resolved, "settings": settings}
 
     def check(self) -> None:
         """Check every model's evidence without a model."""
@@ -1549,6 +1610,9 @@ class Ask(Flow):
         final = {m.name: read_json(self.dir / m.name / "final.json") for m in self.panel}
         files["saved-source-checks.json"] = {"checks": saved_source_checks(self.dir, self.panel, final)}
         files["claim-status.json"] = claim_statuses(self.dir, self.panel, final)
+        if self._frame()["benchmarks"]:
+            initial = {m.name: read_json(self.dir / m.name / "initial.json") for m in self.panel}
+            files["settings-coverage.json"] = {"settings": settings_coverage(self.panel, initial)}
         text = self._session(
             self.panel[1], "summary", self._task("Summary", web=False), files, web=False
         ).strip()
@@ -1573,6 +1637,8 @@ class Ask(Flow):
         if frame["predictions"]:
             status = claim_statuses(self.dir, self.panel, final)
             lines += render_predictions(frame["predictions"], self.panel, self.specs, initial, final, status)
+        if frame["benchmarks"]:
+            lines += render_settings(frame["benchmarks"], settings_coverage(self.panel, initial))
         lines += render_disproof(self.dir, self.panel, final)
         lines += ["## Unresolved Disagreement", ""]
         for member, spec in zip(self.panel, self.specs):
@@ -1670,6 +1736,45 @@ def saved_source_checks(directory: Path, panel: list[Participant], final: dict[s
                     "status": url_quote_status(url, quote),
                 })  # fmt: skip
     return found
+
+
+def settings_coverage(panel: list[Participant], initial: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
+    """Merge the settings the models proposed: for each benchmark, who says required or not, and on what claim."""
+    merged: dict[str, dict[str, Any]] = {}
+    for member in panel:
+        for item in initial[member.name].get("settings") or []:
+            row = merged.setdefault(item["name"].casefold(), {"name": item["name"], "coverage": {}})
+            for benchmark, entry in item["coverage"].items():
+                reports = row["coverage"].setdefault(benchmark, [])
+                reports.append({"by": Ask.label(member), **entry})
+    for row in merged.values():
+        for reports in row["coverage"].values():
+            statuses = {report["status"] for report in reports}
+            row.setdefault("disputed", False)
+            row["disputed"] = row["disputed"] or {"required", "not_required"} <= statuses
+    return list(merged.values())
+
+
+def render_settings(benchmarks: list[str], rows: list[dict[str, Any]]) -> list[str]:
+    """Tabulate each proposed setting against each benchmark: required, not required, or unknown, with the claim."""
+    lines = [
+        "## Benchmark Coverage", "",
+        "A setting any model shows as required is not beyond that benchmark. Each report cites the model's own "
+        "claim and the edition it checked; the claim is in the evidence check.", "",
+        "| Setting | " + " | ".join(_cell(name) for name in benchmarks) + " | Disputed |",
+        "|---|" + "---|" * (len(benchmarks) + 1),
+    ]  # fmt: skip
+    for row in rows:
+        cells = []
+        for benchmark in benchmarks:
+            reports = row["coverage"].get(benchmark, [])
+            cells.append("; ".join(
+                f"{report['status'].replace('_', ' ')} per {report['by']}"
+                + (f":{report['claim']} ({_cell(report['version'])})" if "claim" in report else "")
+                for report in reports
+            ) or "not reported")  # fmt: skip
+        lines.append(f"| {_cell(row['name'])} | " + " | ".join(cells) + f" | {'yes' if row['disputed'] else 'no'} |")
+    return [*lines, ""]
 
 
 def claim_statuses(

@@ -12,6 +12,7 @@ Read `QUESTION.md`. Propose how the question should be broken down:
 ```json
 {
   "premise": "Empty, or what is wrong with the question or what it misses.",
+  "benchmarks": ["CIS", "DISA STIG"],
   "sub_questions": ["What has to be true for X?", "..."],
   "predictions": [
     {
@@ -26,6 +27,8 @@ Read `QUESTION.md`. Propose how the question should be broken down:
 
 - If the question's premise is wrong or it misses something that changes the answer, say so in
   `premise`. The person sees it first.
+- When the question asks what a benchmark, standard, or regulation does or does not require, list each
+  one in `benchmarks`, by the name a reader uses. Otherwise give an empty list.
 - Give 3 to 5 sub-questions. Each one, when answered, changes the forecast or the suggestion.
 - When the reader wants a forecast, give 5 to 10 predictions. Otherwise give an empty list.
 - A prediction is a yes-or-no question with a date after today and a resolution source that a
@@ -52,7 +55,16 @@ question separately and you will not see its work until the next section.
   "claims": [],
   "probabilities": {"F1": 0.35, "F2": 0.6},
   "base_rates": {"F1": {"rate": 0.2, "claim": "C4"}, "F2": {"rate": 0.5, "claim": "C5"}},
-  "resolved": {"F2": {"answer": "yes", "claim": "C6"}}
+  "resolved": {"F2": {"answer": "yes", "claim": "C6"}},
+  "settings": [
+    {
+      "name": "init_on_free=1",
+      "coverage": {
+        "CIS": {"status": "not_required", "claim": "C7", "version": "RHEL 10 v1.0.1"},
+        "DISA STIG": {"status": "required", "claim": "C8", "version": "RHEL 10 STIG V1R3, V-281303"}
+      }
+    }
+  ]
 }
 ```
 
@@ -72,6 +84,14 @@ question separately and you will not see its work until the next section.
 - `resolved` lists each prediction that has already happened or can no longer happen, with `yes` or
   `no` and the sourced claim that shows it. Still give it a probability. Use an empty object when
   none is settled.
+- `settings` applies only when `frame.json` lists `benchmarks`. List each setting you propose, with,
+  for every benchmark, `required`, `not_required`, or `unknown`. For `required` and `not_required`
+  give the claim that checks it and the edition you checked. Search that edition's actual
+  requirements, not its table of contents or a blog summary; a setting described as beyond a
+  benchmark must have a claim that it is absent from that benchmark. The claim must be
+  load-bearing and carry a source or a command, so that the others can attack it. Use `unknown`
+  when you could not check, and say so; never call a setting beyond a benchmark you did not check.
+  Use an empty list when you propose no setting.
 - The position has these headings: `## Answers` (one short paragraph per sub-question), then
   `## Forecast` when the reader wants one (each prediction, your probability, and why), then
   `## Suggestion` when the reader wants one (one recommendation, specific enough to start on), then
@@ -167,7 +187,9 @@ each position's claims, check results, and disproofs of other positions under `p
 unnamed. `claim-status.json` says what became of each attacked claim: `withdrawn` (disproved, and its
 author conceded: it carries no weight), `contested` (disproved, and defended or unanswered), or
 `open` (only found unsupported: it keeps its weight, and the check that would settle it is listed).
-`saved-source-checks.json` gives, for each saved source a disproof or a defence quotes,
+`settings-coverage.json`, when present, gives each proposed setting's status per benchmark as the
+positions reported it. A setting any position shows as required by a benchmark is not beyond that
+benchmark: say which claim shows it, and list a dispute under disagreement. `saved-source-checks.json` gives, for each saved source a disproof or a defence quotes,
 whether the quoted words are in it (`quote-found`) or not; a disproof or defence whose quote is
 missing is unchecked. You did not write the frame. A claim disproved with checked evidence, and not defended with
 better evidence, carries no weight. Write

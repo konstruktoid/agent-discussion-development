@@ -274,6 +274,41 @@ class ProgressTest(TopicTest):
         self.assertEqual(calls[0], ("check", ["review-a.json", "review-b.json"]))
         self.assertEqual(calls[1], ("review", []))
 
+    def test_a_failed_redo_does_not_look_complete(self):
+        self.respond("accept")
+        (self.topic / "ADVICE.md").write_text("x")
+        flow = self.run_for()
+        for phase in flow.PHASES:
+            flow.mark(phase)
+        (self.topic / "response.json").unlink()
+
+        def fail():
+            raise advise.AdviseError("session failed")
+
+        flow.revise = fail
+        with self.assertRaises(advise.AdviseError):
+            flow.all()
+        self.assertEqual(flow.completed(), ["draft", "check", "review"])
+        self.respond("accept")
+        self.assertEqual(flow.pending()[0], "revise")
+
+    def test_a_redone_review_starts_clean_after_the_revision_used_it(self):
+        self.respond("accept")
+        flow = self.run_for()
+        for phase in ("draft", "check", "review", "revise"):
+            flow.mark(phase)
+        (self.topic / "review-a.json").unlink()
+        seen = []
+
+        def review():
+            seen.append(sorted(path.name for path in self.topic.glob("review-*.json")))
+            raise advise.AdviseError("stop")
+
+        flow.review = review
+        with self.assertRaises(advise.AdviseError):
+            flow.all()
+        self.assertEqual(seen, [[]])
+
     def test_check_brings_a_finished_advisory_up_to_date(self):
         self.respond("accept")
         (self.topic / "ADVICE.md").write_text("stale")

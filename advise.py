@@ -801,19 +801,24 @@ class Flow:
         """Files to remove before a phase reruns because an earlier one did."""
         return self.outputs(phase)
 
+    def progress(self) -> dict[str, Any]:
+        """The recorded state of this directory."""
+        path = self.dir / "progress.json"
+        return read_json(path) if path.is_file() else {}
+
+    def save_progress(self, **changes: Any) -> None:
+        write_json(self.dir / "progress.json", self.progress() | changes)
+
     def completed(self) -> list[str]:
         """Phases recorded as complete, in order."""
-        path = self.dir / "progress.json"
-        if not path.is_file():
-            return []
-        recorded = read_json(path).get("completed") or []
+        recorded = self.progress().get("completed") or []
         return [phase for phase in self.PHASES if phase in recorded]
 
     def mark(self, phase: str) -> None:
         """Record a phase as complete, and every later phase as not."""
         index = self.PHASES.index(phase)
         done = [name for name in self.completed() if self.PHASES.index(name) < index]
-        write_json(self.dir / "progress.json", {"completed": [*done, phase]})
+        self.save_progress(completed=[*done, phase])
 
     def pending(self) -> list[str]:
         """The first phase that is not complete, and every phase after it."""
@@ -829,9 +834,18 @@ class Flow:
 
     def all(self) -> None:
         """Run every phase that has not completed."""
-        for position, phase in enumerate(self.pending()):
-            # The first pending phase may resume partial work; later ones start clean.
-            if position:
+        pending = self.pending()
+        if not pending:
+            return
+        recorded = set(self.completed())
+        # Partial work is kept only when no phase from here on was ever recorded as complete.
+        resume = not recorded.intersection(pending)
+        first = self.PHASES.index(pending[0])
+        self.save_progress(
+            completed=[name for name in self.completed() if self.PHASES.index(name) < first]
+        )
+        for position, phase in enumerate(pending):
+            if position or not resume:
                 for path in self.stale(phase):
                     path.unlink(missing_ok=True)
             getattr(self, phase)()

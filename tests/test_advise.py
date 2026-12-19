@@ -414,6 +414,39 @@ class FrameTest(unittest.TestCase):
                     advise.accept_frame(path, True)
 
 
+def make_ask(directory, panel=("claude:opus", "copilot:gpt-6", "copilot:gemini-3")):
+    args = advise.build_parser().parse_args(
+        ["ask", "q?", *[item for spec in panel for item in ("--with", spec)], "--no-commit"]
+    )
+    settings = {"question": "q?", "output": "both", "panel": list(panel)}
+    return advise.Ask(Path(directory), settings, args)
+
+
+class RepairTest(unittest.TestCase):
+    def test_raw_line_breaks_in_a_string_are_accepted(self):
+        text = '{"position": "## Answers\n\nFirst line.\nSecond line."}'
+        self.assertIn("Second line.", advise.extract_json(text, "position")["position"])
+
+    def test_one_repair_without_the_web_then_stop(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            ask = make_ask(temporary)
+            for replies, succeeds in ((["nothing", '{"k": 1}'], True), (["nothing", "still nothing"], False)):
+                calls = []
+
+                def session(member, phase, task, files, web, replies=list(replies)):
+                    calls.append((phase, web, sorted(files)))
+                    return replies.pop(0)
+
+                with self.subTest(succeeds=succeeds), mock.patch.object(ask, "_session", session):
+                    with mock.patch("builtins.print"):
+                        if succeeds:
+                            self.assertEqual(ask._reply(ask.panel[0], "x", "t", {}, True, "k", dict), {"k": 1})
+                        else:
+                            with self.assertRaises(advise.AdviseError):
+                                ask._reply(ask.panel[0], "x", "t", {}, True, "k", dict)
+                    self.assertEqual(calls, [("x", True, []), ("x-repair", False, ["previous-reply.txt"])])
+
+
 class ChallengeTest(unittest.TestCase):
     CLAIMS = {"P1": {"C1"}, "P2": {"C1", "C2"}}
 

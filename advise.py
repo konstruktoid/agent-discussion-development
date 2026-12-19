@@ -25,9 +25,12 @@ import time
 import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, NoReturn
+from collections.abc import Callable
+from typing import Any, NoReturn, TypeVar
 
 import check_claims as cc
+
+T = TypeVar("T")
 
 ROOT = Path(__file__).resolve().parent
 ADVICE_DIR = ROOT / "advice"
@@ -168,7 +171,8 @@ class AgentFailure(AdviseError):
 
 def extract_json(text: str, key: str) -> dict[str, Any]:
     """Find the JSON object holding the key, whatever surrounds it."""
-    decoder = json.JSONDecoder()
+    # Long Markdown in a JSON string often carries raw line breaks, which strict decoding rejects.
+    decoder = json.JSONDecoder(strict=False)
     for match in re.finditer(r"\{", text):
         try:
             value, _ = decoder.raw_decode(text, match.start())
@@ -1184,20 +1188,41 @@ class Ask(Flow):
                     shutil.copytree(source, target)
                 elif isinstance(source, Path):
                     shutil.copy2(source, target)
+                elif isinstance(source, str):
+                    target.write_text(source, encoding="utf-8")
                 else:
                     write_json(target, source)
             command = panel_command(member, prompt, web, self.context, self.args.max_usd)
             return run_agent(member, command, prompt, packet, self.dir, phase).text
 
+    def _reply(
+        self, member: Participant, phase: str, task: str, files: dict[str, Any], web: bool,
+        key: str, accept: Callable[[dict[str, Any]], T],
+    ) -> T:  # fmt: skip
+        """Run a session and accept its JSON, asking once without the web for a corrected reply."""
+        text = self._session(member, phase, task, files, web)
+        try:
+            return accept(extract_json(text, key))
+        except (AdviseError, cc.ClaimError) as error:
+            print(f"  {member.name}: the reply cannot be used ({error}); asking once for a corrected one")
+            repair = (
+                f"{task}\nYour previous reply could not be used: {error}. It is in previous-reply.txt. "
+                "Reply again with the same content, corrected, as one valid JSON object. Do not research again."
+            )
+            text = self._session(
+                member, f"{phase}-repair", repair, {**files, "previous-reply.txt": text}, False
+            )
+            return accept(extract_json(text, key))
+
     def frame(self) -> None:
         """Have the first model propose sub-questions and predictions, then ask a person."""
         path = self.dir / "frame.json"
         if not path.is_file():
-            text = self._session(
-                self.panel[0], "frame", self._task("Frame", web=True), {}, web=True
-            )
-            data = extract_json(text, "sub_questions")
-            write_json(path, validate_frame(data, self.forecast, dt.date.today()))
+            frame = self._reply(
+                self.panel[0], "frame", self._task("Frame", web=True), {}, True, "sub_questions",
+                lambda data: validate_frame(data, self.forecast, dt.date.today()),
+            )  # fmt: skip
+            write_json(path, frame)
         accept_frame(path, self.forecast)
 
     def independent(self) -> None:
@@ -1207,18 +1232,22 @@ class Ask(Flow):
             folder = self.dir / member.name
             if (folder / "initial.json").is_file():
                 continue
-            text = self._session(
-                member, "independent", self._task("Position", web=True),
-                {"frame.json": frame}, web=True,
+            probabilities = self._reply(
+                member, "independent", self._task("Position", web=True), {"frame.json": frame},
+                True, "position", lambda data, folder=folder: self._accept_position(data, folder, ids),
             )  # fmt: skip
-            data = extract_json(text, "position")
-            position = _texts(data, ("position",), member.name)["position"]
-            probabilities = validate_probabilities(data, ids, member.name)
-            folder.mkdir(exist_ok=True)
-            write_json(folder / "claims.json", {"claims": data.get("claims")})
-            (folder / "position.md").write_text(position + "\n", encoding="utf-8")
-            validate_draft(folder, "position.md")
             write_json(folder / "initial.json", {"probabilities": probabilities})
+
+    @staticmethod
+    def _accept_position(data: dict[str, Any], folder: Path, ids: list[str]) -> dict[str, float]:
+        """Write a position and its claims once they agree with each other."""
+        position = _texts(data, ("position",), folder.name)["position"]
+        probabilities = validate_probabilities(data, ids, folder.name)
+        folder.mkdir(exist_ok=True)
+        write_json(folder / "claims.json", {"claims": data.get("claims")})
+        (folder / "position.md").write_text(position + "\n", encoding="utf-8")
+        validate_draft(folder, "position.md")
+        return probabilities
 
     def check(self) -> None:
         """Check every model's evidence without a model."""
@@ -1260,21 +1289,22 @@ class Ask(Flow):
                 "Disprove", web=False,
                 extra=f"Your own position is {own}. Attack each of: {', '.join(sorted(expected)) or 'none'}.",
             )  # fmt: skip
-            data = extract_json(self._session(member, "disprove", task, files, web=False), "challenges")
-            challenges = validate_challenges(data, expected, claims, member.name)
-            final = _texts(data, ("position", "changed"), member.name)
-            unresolved = data.get("unresolved")
-            if not isinstance(unresolved, str):
-                raise AdviseError(f"{member.name} unresolved must be a string, empty if none")
-            validate_references(final["position"], claims, member.name)
-            probabilities = validate_probabilities(data, ids, member.name)
-            write_json(
-                folder / "final.json",
-                {
+
+            def accept(data: dict[str, Any], member=member, expected=expected) -> dict[str, Any]:
+                challenges = validate_challenges(data, expected, claims, member.name)
+                final = _texts(data, ("position", "changed"), member.name)
+                unresolved = data.get("unresolved")
+                if not isinstance(unresolved, str):
+                    raise AdviseError(f"{member.name} unresolved must be a string, empty if none")
+                validate_references(final["position"], claims, member.name)
+                probabilities = validate_probabilities(data, ids, member.name)
+                return {
                     "challenges": challenges, **final, "unresolved": unresolved.strip(),
                     "probabilities": probabilities,
-                },
-            )  # fmt: skip
+                }  # fmt: skip
+
+            final = self._reply(member, "disprove", task, files, False, "challenges", accept)
+            write_json(folder / "final.json", final)
 
     def summary(self) -> None:
         """Have the first model summarise the final positions, unnamed."""

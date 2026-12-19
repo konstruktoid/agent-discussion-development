@@ -890,9 +890,9 @@ class Run(Flow):
         "recheck": "evidence check", "rebut": "rebuttals", "finish": "advisory",
     }  # fmt: skip
     FILES = {
-        "draft": ("draft.md", "claims.json"), "check": ("checks.json",),
+        "draft": ("draft.md", "claims.json"), "check": ("checks.json", "problems.json"),
         "review": ("review-a.json", "review-b.json"), "revise": ("response.json",),
-        "recheck": ("checks.json",), "finish": ("ADVICE.md",),
+        "recheck": ("checks.json", "problems.json"), "finish": ("ADVICE.md",),
     }  # fmt: skip
 
     def __init__(self, args: argparse.Namespace) -> None:
@@ -973,8 +973,11 @@ class Run(Flow):
         print("check: fetching sources and looking for each quote")
         validate_draft(self.dir)
         report = cc.check_claims(self.dir, self.context, confirm_command)
-        for line in cc.problems(cc.load_claims(self.dir / "claims.json"), report):
+        found = cc.problems(cc.load_claims(self.dir / "claims.json"), report)
+        for line in found:
             print(f"  {line}")
+        # A failed revision can edit claims.json, so the revision reads these and not a new comparison.
+        write_json(self.dir / "problems.json", {"problems": found})
 
     def recheck(self) -> None:
         """Check the corrected claims."""
@@ -1033,10 +1036,7 @@ class Run(Flow):
     def revise(self) -> None:
         """Have the author answer each finding and correct the draft."""
         findings = load_reviews(self.dir)
-        checked = cc.problems(
-            cc.load_claims(self.dir / "claims.json"),
-            read_json(self.dir / "checks.json"),
-        )
+        checked = read_json(self.dir / "problems.json")["problems"]
         if not findings and not checked:
             print("revise: nothing to answer")
             write_json(self.dir / "response.json", {"responses": []})

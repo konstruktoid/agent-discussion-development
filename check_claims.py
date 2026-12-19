@@ -422,8 +422,11 @@ def problems(claims: list[dict[str, Any]], report: dict[str, Any]) -> list[str]:
     """List every claim whose evidence or command did not hold."""
     found = []
     for claim in claims:
-        result = report["results"][claim["id"]]
         weight = "load-bearing" if claim["load_bearing"] else "supporting"
+        result = report["results"].get(claim["id"])
+        if result is None:
+            found.append(f"{claim['id']} ({weight}): not checked, added after the check")
+            continue
         if claim.get("source") and result["evidence"] != "quote-found":
             found.append(f"{claim['id']} ({weight}): {result['evidence']}")
         if result["command"]["status"] in ("failed", "not-run"):

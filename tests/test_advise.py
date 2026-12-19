@@ -140,6 +140,7 @@ class TopicTest(unittest.TestCase):
         checks = {"C1": {"evidence": "unsourced", "command": {"status": "none"}}}
         advise.write_json(self.topic / "claims.json", {"claims": [claim]})
         advise.write_json(self.topic / "checks.json", {"results": checks})
+        advise.write_json(self.topic / "problems.json", {"problems": []})
         (self.topic / "draft.md").write_text("# Advice\n\nDo it [C1].\n")
         (self.topic / "CRITERIA.md").write_text("criteria\n")
         (self.topic / "sources").mkdir()
@@ -325,6 +326,28 @@ class ProgressTest(TopicTest):
             later = self.run_for()
             later.recall_context()
         self.assertEqual(later.context, context.resolve())
+
+    def test_a_retried_revision_reads_the_saved_warnings(self):
+        advise.write_json(self.topic / "problems.json", {"problems": ["C1 (load-bearing): unsourced"]})
+        claims = json.loads((self.topic / "claims.json").read_text())
+        claims["claims"].append(dict(claims["claims"][0], id="C2", load_bearing=False))
+        advise.write_json(self.topic / "claims.json", claims)
+        flow = self.run_for()
+        tasks = []
+
+        def author(phase, files, task):
+            tasks.append(task)
+            self.respond("accept")
+
+        flow._author = author
+        flow.revise()
+        self.assertIn("A1", tasks[0])
+
+    def test_an_unchecked_claim_is_reported_not_raised(self):
+        claim = {"id": "C9", "text": "x", "confidence": "Unsourced", "load_bearing": True}
+        self.assertEqual(
+            advise.cc.problems([claim], {"results": {}}), ["C9 (load-bearing): not checked, added after the check"]
+        )
 
     def test_check_brings_a_finished_advisory_up_to_date(self):
         self.respond("accept")

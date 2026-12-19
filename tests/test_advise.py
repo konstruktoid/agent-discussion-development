@@ -553,18 +553,31 @@ class PositionTest(unittest.TestCase):
                 advise.validate_base_rates(bad, ["F1"], {"C1"}, "p1")
 
 
-class TestedTest(unittest.TestCase):
-    def test_a_saved_source_quote_is_looked_up(self):
+class QuotedEvidenceTest(unittest.TestCase):
+    def test_cited_claims_and_saved_sources_are_quoted_and_looked_up(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             (root / "p2" / "sources").mkdir(parents=True)
             (root / "p2" / "sources" / "ab12.txt").write_text("The kernel enabled Landlock by default in 7.1.")
-            found = 'positions/P2/sources/ab12.txt: "kernel enabled Landlock by default"'
-            missing = 'positions/P2/sources/ab12.txt: "kernel removed Landlock entirely"'
-            self.assertEqual(advise._tested(found, root), "positions/P2/sources/ab12.txt quote-found")
-            self.assertEqual(advise._tested(missing, root), "positions/P2/sources/ab12.txt quote-missing")
-            self.assertIn("no such saved source", advise._tested("positions/P2/sources/zz.txt: “x”", root))
-            self.assertIn("model judgement", advise._tested("I think so.", root))
+            claim = {
+                "id": "C1", "text": "Landlock is on by default.", "confidence": "Certain", "load_bearing": True,
+                "source": {"type": "url", "location": "https://example.com", "date": "undated",
+                           "quote": "The kernel enabled Landlock by default"},
+            }  # fmt: skip
+            advise.write_json(root / "p2" / "claims.json", {"claims": [claim]})
+            checks = {"C1": {"evidence": "quote-found", "command": {"status": "none"}}}
+            advise.write_json(root / "p2" / "checks.json", {"results": checks})
+            lines = advise.quoted_evidence(
+                'P2:C1 and positions/P2/sources/ab12.txt: "kernel removed Landlock entirely"', root
+            )
+            self.assertEqual(lines, [
+                "  - P2:C1 (Certain, quote-found, command none): Landlock is on by default.",
+                "    > The kernel enabled Landlock by default",
+                "  - positions/P2/sources/ab12.txt (quote-missing)",
+                "    > kernel removed Landlock entirely",
+            ])  # fmt: skip
+            self.assertIn("no such saved source", advise.quoted_evidence("positions/P2/sources/zz.txt: “x”", root)[0])
+            self.assertIn("model judgement", advise.quoted_evidence("I think so.", root)[0])
 
 
 class ChallengeTest(unittest.TestCase):
@@ -744,11 +757,16 @@ class AskFlowTest(unittest.TestCase):
         self.assertIn("> Doubt held by p3.", result)
         self.assertIn("2 of 6 attempts to disprove", result)
         self.assertIn("the claim's author conceded 0", result)
-        row = (
-            "| P1:C1 | P2 | Too broad. | Narrower. | Overreach. | P2:C1 unsourced, command none "
-            "| defend: Too narrow. | P1:C1 unsourced, command none |"
+        entry = (
+            "### P1:C1, disproved by P2\n\n"
+            "- **Disproof:** I disagree because Too broad. Instead: Narrower. The risk in that approach is Overreach.\n"
+            "- **Evidence:** P2:C1\n"
+            "  - P2:C1 (Unsourced, unsourced, command none): x\n"
+            "- **Reply (defend):** Too narrow.\n"
+            "- **Reply evidence:** P1:C1\n"
+            "  - P1:C1 (Unsourced, unsourced, command none): x\n"
         )
-        self.assertIn(row, result)
+        self.assertIn(entry, result)
         self.assertIn("### P3: copilot:gemini-3", result)
         self.assertTrue(result.startswith("# Will it rain?\n\n**Most of this is guessing:** 3 of 3"))
 

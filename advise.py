@@ -1496,14 +1496,22 @@ class Ask(Flow):
         print(f"\nResult: {self.dir / 'RESULT.md'}\n{cost_summary(self.dir / 'state.tsv')}")
 
 
-def _tested(evidence: str, directory: Path) -> str:
-    """Say what the evidence check found for each claim the evidence cites."""
-    found = []
-    for position, claim in REFERENCE.findall(evidence):
-        results = read_json(directory / position.lower() / "checks.json")["results"]
-        result = results.get(claim) or {}
-        command = (result.get("command") or {}).get("status", "none")
-        found.append(f"{position}:{claim} {result.get('evidence', '-')}, command {command}")
+def quoted_evidence(evidence: str, directory: Path) -> list[str]:
+    """Show what each cited claim or saved source says, and what the evidence check found."""
+    lines = []
+    for position, claim_id in REFERENCE.findall(evidence):
+        folder = directory / position.lower()
+        claims = {claim["id"]: claim for claim in cc.load_claims(folder / "claims.json")}
+        claim = claims.get(claim_id)
+        if claim is None:
+            lines.append(f"  - {position}:{claim_id}: no such claim")
+            continue
+        result = read_json(folder / "checks.json")["results"].get(claim_id) or {}
+        quote = (claim.get("source") or {}).get("quote")
+        status = f"{result.get('evidence', 'not checked')}, command {(result.get('command') or {}).get('status', 'none')}"
+        lines.append(f"  - {position}:{claim_id} ({claim['confidence']}, {status}): {_cell(claim['text'])}")
+        if quote:
+            lines.append(f"    > {_cell(quote)}")
     for position, name, plain, curly in SAVED_SOURCE.findall(evidence):
         source = directory / position.lower() / "sources" / name
         quote = plain or curly
@@ -1513,17 +1521,19 @@ def _tested(evidence: str, directory: Path) -> str:
             status = "no quoted words to look for"
         else:
             status = cc.quote_status(quote, source.read_text(encoding="utf-8", errors="replace"))
-        found.append(f"positions/{position}/sources/{name} {status}")
-    return "; ".join(found) or "no checked claim or saved source cited: model judgement"
+        lines.append(f"  - positions/{position}/sources/{name} ({status})")
+        if quote:
+            lines.append(f"    > {_cell(quote)}")
+    return lines or ["  - No checked claim or saved source cited: model judgement."]
 
 
 def render_disproof(
     directory: Path, panel: list[Participant], final: dict[str, dict[str, Any]]
 ) -> list[str]:
-    """List every disproof and its reply, with what the evidence check says about each side."""
+    """List every disproof and its reply, with the evidence each side quotes and what the check found."""
     owner = {Ask.label(member): member.name for member in panel}
     total = disproved = conceded = 0
-    rows = []
+    entries: list[str] = []
     for member in panel:
         for item in read_json(directory / member.name / "disproof.json")["challenges"]:
             total += 1
@@ -1533,28 +1543,30 @@ def render_disproof(
             replies = final[owner[item["claim"].split(":")[0]]]["replies"]
             answer = next((reply for reply in replies if reply["claim"] == item["claim"]), None)
             conceded += bool(answer and answer["verdict"] == "concede")
-            response = f"{answer['verdict']}: {answer['reason']}" if answer else "-"
-            tested = _tested(answer["evidence"], directory) if answer and answer["verdict"] == "defend" else "-"
-            cells = (
-                item["claim"], Ask.label(member), item["because"], item["instead"], item["risk"],
-                _tested(item["evidence"], directory), response, tested,
-            )  # fmt: skip
-            rows.append("| " + " | ".join(_cell(cell) for cell in cells) + " |")
-    lines = [
+            entries += [
+                f"### {item['claim']}, disproved by {Ask.label(member)}", "",
+                f"- **Disproof:** I disagree because {_cell(item['because'])} Instead: {_cell(item['instead'])} "
+                f"The risk in that approach is {_cell(item['risk'])}",
+                f"- **Evidence:** {_cell(item['evidence'])}",
+                *quoted_evidence(item["evidence"], directory),
+            ]  # fmt: skip
+            if answer is None:
+                entries.append("- **Reply:** none")
+            else:
+                entries.append(f"- **Reply ({answer['verdict']}):** {_cell(answer['reason'])}")
+                if answer["verdict"] == "defend":
+                    entries += [
+                        f"- **Reply evidence:** {_cell(answer['evidence'])}",
+                        *quoted_evidence(answer["evidence"], directory),
+                    ]
+            entries.append("")
+    return [
         "## Disproof", "",
         f"{disproved} of {total} attempts to disprove a load-bearing claim succeeded in the attacker's view; "
-        f"the claim's author conceded {conceded}.",
-        "The Tested columns are the evidence check on what each side cited; agreement between models is not evidence.",
-        "",
+        f"the claim's author conceded {conceded}. Each piece of evidence is shown with what the evidence check "
+        "found; agreement between models is not evidence.",
+        "", *entries,
     ]  # fmt: skip
-    if rows:
-        lines += [
-            "| Claim | Attacked by | Because | Instead | Risk | Tested | Reply | Reply tested |",
-            "|---|---|---|---|---|---|---|---|",
-            *rows,
-            "",
-        ]
-    return lines
 
 
 def _spread(values: list[float]) -> str:

@@ -1876,8 +1876,11 @@ def check_panel(parser: argparse.ArgumentParser, args: argparse.Namespace) -> No
         parser.error(f"ask needs {low} to {high} --with")
     if len({spec.lower() for spec in args.panel}) != len(args.panel):
         parser.error("each --with must name a different model")
-    if args.context and ADVICE_DIR.resolve().is_relative_to(args.context):
-        parser.error("--context must not contain the advice directory: models would read each other's work")
+    if args.context:
+        advice = ADVICE_DIR.resolve()
+        question = advice / question_slug(args.question)
+        if advice.is_relative_to(args.context) or args.context.is_relative_to(question):
+            parser.error("--context must not overlap the advice directory: models would read each other's work")
     for warning in panel_warnings(args.panel):
         print(f"warning: {warning}", file=sys.stderr)
 

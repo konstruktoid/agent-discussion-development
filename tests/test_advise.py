@@ -428,6 +428,24 @@ class AskCommandTest(unittest.TestCase):
         with mock.patch("sys.stderr"), self.assertRaises(SystemExit):
             parser.parse_args(["ask", "q", *claude, "--with", "copilot:auto"])
 
+    def test_context_must_not_overlap_this_question(self):
+        parser = advise.build_parser()
+        with tempfile.TemporaryDirectory() as temporary:
+            advice = Path(temporary) / "advice"
+            for name in ("q", "q/p1", "other"):
+                (advice / name).mkdir(parents=True)
+            panel = ["--with", "claude:opus", "--with", "copilot:gpt-6"]
+            with mock.patch.object(advise, "ADVICE_DIR", advice), mock.patch("sys.stderr"):
+                for context, refused in ((temporary, True), (advice / "q", True), (advice / "q/p1", True),
+                                         (advice / "other", False)):  # fmt: skip
+                    args = parser.parse_args(["ask", "q", *panel, "--context", str(context)])
+                    with self.subTest(context=context):
+                        if refused:
+                            with self.assertRaises(SystemExit):
+                                advise.check_panel(parser, args)
+                        else:
+                            advise.check_panel(parser, args)
+
     def test_panel_warnings(self):
         warnings = advise.panel_warnings(["claude:opus", "copilot:claude-sonnet-5.5"])
         self.assertTrue(any("three are recommended" in item for item in warnings))

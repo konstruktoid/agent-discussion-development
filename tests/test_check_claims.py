@@ -1,5 +1,6 @@
 """Tests for the evidence checks."""
 
+import hashlib
 import json
 import socket
 import sys
@@ -125,6 +126,61 @@ class SourceTest(unittest.TestCase):
                 with self.subTest(location=location), self.assertRaises(cc.SourceError):
                     cc.read_file_source(location, root)
 
+    def test_unparseable_url_is_a_source_error(self):
+        with self.assertRaises(cc.SourceError):
+            cc.validate_url("https://[::1")
+
+    def test_valid_url_returns_the_checked_address(self):
+        with self.resolve("93.184.216.34"):
+            self.assertEqual(cc.validate_url("https://example.com/"), "93.184.216.34")
+
+    def test_connection_is_pinned_to_the_checked_address(self):
+        context = mock.Mock()
+        connection = cc._PinnedHTTPSConnection("example.com", 443, timeout=5, context=context)
+        sock = mock.Mock()
+        with (
+            self.resolve("93.184.216.34"),
+            mock.patch("socket.create_connection", return_value=sock) as connect,
+        ):
+            connection.connect()
+        connect.assert_called_once_with(("93.184.216.34", 443), 5, None)
+        context.wrap_socket.assert_called_once_with(sock, server_hostname="example.com")
+
+    def test_connection_refuses_a_private_address(self):
+        connection = cc._PinnedHTTPSConnection("example.com", 443, context=mock.Mock())
+        with (
+            self.resolve("10.0.0.1"),
+            mock.patch("socket.create_connection") as connect,
+            self.assertRaises(cc.SourceError),
+        ):
+            connection.connect()
+        connect.assert_not_called()
+
+    def test_fetch_uses_the_pinned_handler(self):
+        with mock.patch("urllib.request.build_opener") as build, self.resolve("93.184.216.34"):
+            build.return_value.open.side_effect = OSError("stop")
+            with self.assertRaises(cc.SourceError):
+                cc.fetch_url("https://example.com/")
+        self.assertIn(cc._PinnedHTTPSHandler, build.call_args.args)
+
+    def test_unreadable_paths_are_source_errors(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "loop").symlink_to(root / "loop")
+            for location in ("loop", "bad\0name"):
+                with self.subTest(location=location), self.assertRaises(cc.SourceError):
+                    cc.read_file_source(location, root)
+
+    def test_pdf_file_goes_through_pdf_extraction(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "a.pdf").write_bytes(b"%PDF-1.7 binary")
+            (root / "a.txt").write_text("plain text")
+            with mock.patch.object(cc, "_pdf_to_text", return_value="from pdf") as convert:
+                self.assertEqual(cc.read_file_source("a.pdf", root), "from pdf")
+                self.assertEqual(cc.read_file_source("a.txt", root), "plain text")
+            convert.assert_called_once_with(b"%PDF-1.7 binary")
+
 
 class CheckTest(unittest.TestCase):
     def setUp(self):
@@ -170,6 +226,23 @@ class CheckTest(unittest.TestCase):
         item = claim(check={"argv": ["echo", "$(id)"], "expect": "$(id)"})
         report = self.check(item, approve=True)
         self.assertEqual(report["results"]["C1"]["command"]["status"], "passed")
+
+    def test_digest_is_of_the_validated_bytes(self):
+        claims_file = self.topic / "claims.json"
+        claims_file.write_text(json.dumps({"claims": [claim(check={"argv": ["true"]})]}))
+        validated = claims_file.read_bytes()
+
+        def edit_during_prompt(*_):
+            claims_file.write_text(json.dumps({"claims": [claim(text="Edited.")]}))
+            return False
+
+        report = cc.check_claims(self.topic, self.context, edit_during_prompt)
+        self.assertEqual(report["claims_sha256"], hashlib.sha256(validated).hexdigest())
+        self.assertNotEqual(report["claims_sha256"], cc.digest(claims_file))
+
+    def test_digest_matches_digest_function_for_unchanged_file(self):
+        report = self.check(claim())
+        self.assertEqual(report["claims_sha256"], cc.digest(self.topic / "claims.json"))
 
     def test_problems_are_listed(self):
         source = claim()["source"] | {"quote": "words that are nowhere in it"}

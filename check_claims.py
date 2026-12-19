@@ -10,11 +10,13 @@ from __future__ import annotations
 
 import hashlib
 import html.parser
+import http.client
 import ipaddress
 import json
 import re
 import shutil
 import socket
+import ssl
 import subprocess
 import tempfile
 import unicodedata
@@ -93,21 +95,32 @@ def _validate_claim(claim: Any, seen: set[str]) -> None:
         )
 
 
-def load_claims(path: Path) -> list[dict[str, Any]]:
-    """Read and validate a claims file."""
+def _read_claims_bytes(path: Path) -> bytes:
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        return path.read_bytes()
     except FileNotFoundError as error:
         raise ClaimError(f"{path.name} does not exist") from error
+
+
+def _parse_claims(raw: bytes, name: str) -> list[dict[str, Any]]:
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except UnicodeDecodeError as error:
+        raise ClaimError(f"{name} is not valid UTF-8: {error}") from error
     except json.JSONDecodeError as error:
-        raise ClaimError(f"{path.name} is not valid JSON: {error}") from error
+        raise ClaimError(f"{name} is not valid JSON: {error}") from error
     claims = data.get("claims") if isinstance(data, dict) else None
     if not isinstance(claims, list) or not claims:
-        raise ClaimError(f"{path.name} must hold a non-empty claims list")
+        raise ClaimError(f"{name} must hold a non-empty claims list")
     seen: set[str] = set()
     for claim in claims:
         _validate_claim(claim, seen)
     return claims
+
+
+def load_claims(path: Path) -> list[dict[str, Any]]:
+    """Read and validate a claims file."""
+    return _parse_claims(_read_claims_bytes(path), path.name)
 
 
 def normalise(text: str) -> str:
@@ -194,31 +207,63 @@ def html_to_text(markup: str) -> str:
     return "".join(extractor.parts)
 
 
-def validate_url(url: str) -> None:
-    """Refuse anything but HTTPS to a public address.
+def _resolve_public(host: str, port: int) -> str | None:
+    """Return the first address of a host after checking that all are public.
 
-    The URL was written by a model that reads the web, so it is untrusted. The
-    address can change between this lookup and the connection, so this limits
-    accidents and simple attacks. It is not a network boundary.
+    None means a proxy is configured and will resolve the name instead.
     """
-    parts = urllib.parse.urlsplit(url)
-    if parts.scheme != "https" or not parts.hostname:
-        raise SourceError(f"not an https URL: {url}")
-    if parts.username or parts.password:
-        raise SourceError("URL carries credentials")
     try:
-        port = parts.port or 443
-        found = socket.getaddrinfo(parts.hostname, port, type=socket.SOCK_STREAM)
-    except ValueError as error:
-        raise SourceError(f"invalid URL: {url}") from error
+        found = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
     except OSError as error:
         # Behind a proxy, the proxy resolves the name and this host may not.
         if urllib.request.getproxies().get("https"):
-            return
-        raise SourceError(f"cannot resolve {parts.hostname}") from error
+            return None
+        raise SourceError(f"cannot resolve {host}") from error
     for entry in found:
         if not ipaddress.ip_address(entry[4][0]).is_global:
-            raise SourceError(f"{parts.hostname} resolves to a non-public address")
+            raise SourceError(f"{host} resolves to a non-public address")
+    return found[0][4][0] if found else None
+
+
+def validate_url(url: str) -> str | None:
+    """Refuse anything but HTTPS to a public address and return that address.
+
+    The URL was written by a model that reads the web, so it is untrusted.
+    The connection resolves the name again and pins to its own checked address.
+    """
+    try:
+        parts = urllib.parse.urlsplit(url)
+        host = parts.hostname
+        port = parts.port or 443
+    except ValueError as error:
+        raise SourceError(f"invalid URL: {url}") from error
+    if parts.scheme != "https" or not host:
+        raise SourceError(f"not an https URL: {url}")
+    if parts.username or parts.password:
+        raise SourceError("URL carries credentials")
+    return _resolve_public(host, port)
+
+
+class _PinnedHTTPSConnection(http.client.HTTPSConnection):
+    """Connect to the address that was checked, but verify the certificate for the name."""
+
+    def connect(self) -> None:
+        address = None if self._tunnel_host else _resolve_public(self.host, self.port)
+        if address is None:
+            super().connect()
+            return
+        sock = socket.create_connection(
+            (address, self.port), self.timeout, self.source_address
+        )
+        self.sock = self._context.wrap_socket(sock, server_hostname=self.host)
+
+
+class _PinnedHTTPSHandler(urllib.request.HTTPSHandler):
+    def __init__(self) -> None:
+        super().__init__(context=ssl.create_default_context())
+
+    def https_open(self, req):
+        return self.do_open(_PinnedHTTPSConnection, req, context=self._context)
 
 
 class _CheckedRedirects(urllib.request.HTTPRedirectHandler):
@@ -246,7 +291,7 @@ def _pdf_to_text(body: bytes) -> str:
 def fetch_url(url: str) -> str:
     """Download a page or PDF and return its text."""
     validate_url(url)
-    opener = urllib.request.build_opener(_CheckedRedirects)
+    opener = urllib.request.build_opener(_CheckedRedirects, _PinnedHTTPSHandler)
     request = urllib.request.Request(
         url, headers={"User-Agent": "agent-discussion-development claim checker"}
     )
@@ -272,14 +317,19 @@ def read_file_source(location: str, context: Path | None) -> str:
     """Read a source file from inside the context directory."""
     if context is None:
         raise SourceError("a file source needs --context")
-    root = context.resolve()
-    path = (root / location).resolve()
-    if not path.is_relative_to(root):
-        raise SourceError(f"{location} is outside the context directory")
     try:
-        return path.read_text(encoding="utf-8", errors="replace")
-    except OSError as error:
+        root = context.resolve()
+        path = (root / location).resolve()
+        if not path.is_relative_to(root):
+            raise SourceError(f"{location} is outside the context directory")
+        body = path.read_bytes()
+    except SourceError:
+        raise
+    except (OSError, RuntimeError, ValueError) as error:
         raise SourceError(f"cannot read {location}") from error
+    if body.startswith(b"%PDF-"):
+        return _pdf_to_text(body)
+    return body.decode("utf-8", errors="replace")
 
 
 def run_check(
@@ -319,7 +369,8 @@ def check_claims(
 ) -> dict[str, Any]:
     """Check every claim, save the sources, and write checks.json."""
     claims_file = topic_dir / "claims.json"
-    claims = load_claims(claims_file)
+    raw = _read_claims_bytes(claims_file)
+    claims = _parse_claims(raw, claims_file.name)
     sources = topic_dir / "sources"
     if sources.exists():
         shutil.rmtree(sources)
@@ -360,7 +411,7 @@ def check_claims(
                 )
         results[claim["id"]] = result
 
-    report = {"claims_sha256": digest(claims_file), "results": results}
+    report = {"claims_sha256": hashlib.sha256(raw).hexdigest(), "results": results}
     (topic_dir / "checks.json").write_text(
         json.dumps(report, indent=2) + "\n", encoding="utf-8"
     )

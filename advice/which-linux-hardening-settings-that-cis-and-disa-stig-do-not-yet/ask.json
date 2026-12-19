@@ -1,0 +1,9 @@
+{
+  "question": "Which Linux hardening settings that CIS and DISA STIG do not yet require should ansible-collection-hardening adopt in 2027, and which of them will those benchmarks pick up?",
+  "output": "both",
+  "panel": [
+    "copilot:gpt-6.1-terra",
+    "claude:opus"
+  ],
+  "created": "2026-12-19"
+}

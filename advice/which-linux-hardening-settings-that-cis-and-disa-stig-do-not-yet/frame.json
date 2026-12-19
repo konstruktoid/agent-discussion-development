@@ -1,0 +1,54 @@
+{
+  "premise": "Benchmark requirements differ by distribution, version, and profile. The collection already sets both candidate controls below, so the advice must distinguish maintaining or refining existing settings from adopting new ones. Verify benchmark coverage before treating any candidate as beyond both benchmarks.",
+  "sub_questions": [
+    "Which security controls are absent from the collection and from the applicable, versioned CIS and DISA benchmarks?",
+    "Which existing collection settings merit retention or refinement despite not being required by the applicable benchmarks?",
+    "What security benefits and workload compatibility costs justify each proposed setting on AlmaLinux 10, Debian trixie, and Ubuntu 26.04?",
+    "Which settings should be defaults, opt-in controls, or documented exceptions, and how should effective state and regressions be tested?",
+    "What evidence from benchmark revisions and comparable prior controls supports forecasts of adoption by CIS and DISA?"
+  ],
+  "predictions": [
+    {
+      "id": "F1",
+      "question": "By 2027-12-31, will a published CIS Red Hat Enterprise Linux 10 Benchmark include a recommendation to set kernel.io_uring_disabled to 1 or 2?",
+      "date": "2027-12-31",
+      "resolution_source": "CIS Red Hat Enterprise Linux Benchmark downloads at https://www.cisecurity.org/benchmark/red_hat_linux, compared with v1.0.1 at https://lichnak.cz/assets/cis_benchmarks/CIS_Red_Hat_Enterprise_Linux_10_Benchmark_v1.0.1.pdf",
+      "comparison_class": "Previously unaddressed Linux kernel attack-surface sysctls added to subsequent CIS RHEL benchmark editions"
+    },
+    {
+      "id": "F2",
+      "question": "By 2027-12-31, will a published CIS Red Hat Enterprise Linux 10 Benchmark include a recommendation to set dev.tty.ldisc_autoload to 0?",
+      "date": "2027-12-31",
+      "resolution_source": "CIS Red Hat Enterprise Linux Benchmark downloads at https://www.cisecurity.org/benchmark/red_hat_linux, compared with v1.0.1 at https://lichnak.cz/assets/cis_benchmarks/CIS_Red_Hat_Enterprise_Linux_10_Benchmark_v1.0.1.pdf",
+      "comparison_class": "Previously unaddressed kernel module autoload restrictions added to subsequent CIS RHEL benchmark editions"
+    },
+    {
+      "id": "F3",
+      "question": "By 2027-12-31, will a published CIS Ubuntu Linux 26.04 LTS Benchmark include a recommendation to set kernel.io_uring_disabled to 1 or 2?",
+      "date": "2027-12-31",
+      "resolution_source": "CIS Ubuntu benchmark downloads at https://www.cisecurity.org/benchmark/ubuntu_linux, compared with v1.0.0 at https://itassets.ir/CIS/Operating%20Systems/Ubuntu%20Linux/CIS_Ubuntu_Linux_26.04_LTS_Benchmark_v1.0.0.pdf",
+      "comparison_class": "Previously unaddressed Linux kernel attack-surface sysctls added to subsequent CIS Ubuntu benchmark editions"
+    },
+    {
+      "id": "F4",
+      "question": "By 2027-12-31, will a published CIS Ubuntu Linux 26.04 LTS Benchmark include a recommendation to set dev.tty.ldisc_autoload to 0?",
+      "date": "2027-12-31",
+      "resolution_source": "CIS Ubuntu benchmark downloads at https://www.cisecurity.org/benchmark/ubuntu_linux, compared with v1.0.0 at https://itassets.ir/CIS/Operating%20Systems/Ubuntu%20Linux/CIS_Ubuntu_Linux_26.04_LTS_Benchmark_v1.0.0.pdf",
+      "comparison_class": "Previously unaddressed kernel module autoload restrictions added to subsequent CIS Ubuntu benchmark editions"
+    },
+    {
+      "id": "F5",
+      "question": "By 2027-12-31, will a published DISA RHEL 10 STIG require kernel.io_uring_disabled to be set to 1 or 2?",
+      "date": "2027-12-31",
+      "resolution_source": "DISA RHEL 10 STIG releases at https://www.stigviewer.com/stigs/red_hat_enterprise_linux_10 and the official DISA downloads at https://public.cyber.mil/stigs/downloads/",
+      "comparison_class": "Previously unaddressed Linux kernel attack-surface sysctls added to subsequent DISA RHEL STIG releases"
+    },
+    {
+      "id": "F6",
+      "question": "By 2027-12-31, will a published DISA RHEL 10 STIG require dev.tty.ldisc_autoload to be set to 0?",
+      "date": "2027-12-31",
+      "resolution_source": "DISA RHEL 10 STIG releases at https://www.stigviewer.com/stigs/red_hat_enterprise_linux_10 and the official DISA downloads at https://public.cyber.mil/stigs/downloads/",
+      "comparison_class": "Previously unaddressed kernel module autoload restrictions added to subsequent DISA RHEL STIG releases"
+    }
+  ]
+}

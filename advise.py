@@ -500,10 +500,21 @@ def validate_probabilities(
     return {key: float(probabilities[key]) for key in ids}
 
 
+def _evidence_claim(claims: dict[str, dict[str, Any]], cited: Any, what: str, label: str) -> None:
+    """Refuse a citation of a claim that has neither a source nor a command to check it."""
+    if cited not in claims:
+        raise AdviseError(f"{label} {what} must cite one of its claims")
+    if not (claims[cited].get("source") or claims[cited].get("check")):
+        raise AdviseError(
+            f"{label} {what} cites {cited}, which has no source or command: cite a claim that counts "
+            "comparable cases, from a source"
+        )
+
+
 def validate_base_rates(
-    data: dict[str, Any], ids: list[str], claims: set[str], label: str
+    data: dict[str, Any], ids: list[str], claims: dict[str, dict[str, Any]], label: str
 ) -> dict[str, dict[str, Any]]:
-    """Check that each prediction has the model's own base rate and a claim behind it."""
+    """Check that each prediction has the model's own base rate and a sourced claim behind it."""
     rates = data.get("base_rates")
     if not ids and not rates:
         return {}
@@ -512,9 +523,22 @@ def validate_base_rates(
     for key, item in rates.items():
         if not isinstance(item, dict) or not _is_probability(item.get("rate")):
             raise AdviseError(f"{label} base rate for {key} must have a rate from 0 to 1")
-        if item.get("claim") not in claims:
-            raise AdviseError(f"{label} base rate for {key} must cite one of its claims")
+        _evidence_claim(claims, item.get("claim"), f"base rate for {key}", label)
     return {key: {"rate": float(rates[key]["rate"]), "claim": rates[key]["claim"]} for key in ids}
+
+
+def validate_resolved(
+    data: dict[str, Any], ids: list[str], claims: dict[str, dict[str, Any]], label: str
+) -> dict[str, dict[str, str]]:
+    """Check the predictions a model found already settled, each with its answer and a sourced claim."""
+    items = data.get("resolved") or {}
+    if not isinstance(items, dict) or not set(items) <= set(ids):
+        raise AdviseError(f"{label} resolved must map predictions among {', '.join(ids) or 'none'}")
+    for key, item in items.items():
+        if not isinstance(item, dict) or item.get("answer") not in ("yes", "no"):
+            raise AdviseError(f"{label} resolved {key} must have the answer yes or no")
+        _evidence_claim(claims, item.get("claim"), f"resolved {key}", label)
+    return {key: {"answer": items[key]["answer"], "claim": items[key]["claim"]} for key in ids if key in items}
 
 
 def validate_challenges(
@@ -1371,8 +1395,10 @@ class Ask(Flow):
         claims = cc.load_claims(folder / "claims.json")
         if not any(claim["load_bearing"] for claim in claims):
             raise AdviseError(f"{folder.name} marks no claim load-bearing, so nothing in it can be tested")
-        rates = validate_base_rates(data, ids, {claim["id"] for claim in claims}, folder.name)
-        return {"probabilities": probabilities, "base_rates": rates}
+        by_id = {claim["id"]: claim for claim in claims}
+        rates = validate_base_rates(data, ids, by_id, folder.name)
+        resolved = validate_resolved(data, ids, by_id, folder.name)
+        return {"probabilities": probabilities, "base_rates": rates, "resolved": resolved}
 
     def check(self) -> None:
         """Check every model's evidence without a model."""
@@ -1637,6 +1663,19 @@ def render_predictions(
                 f"{initial[m.name]['probabilities'][key]:.2f} to {final[m.name]['probabilities'][key]:.2f}"
             )
         lines.append(f"| {key} | " + " | ".join(cells) + " |")
+    settled = [
+        f"- **{item['id']}:** {Ask.label(m)} says it already resolved {flag['answer']} "
+        f"({Ask.label(m)}:{flag['claim']})."
+        for item in predictions
+        for m in panel
+        if (flag := (initial[m.name].get("resolved") or {}).get(item["id"]))
+    ]
+    if settled:
+        lines += [
+            "", "### Already Resolved", "",
+            "A model found these settled before the run, so their probabilities measure nothing. "
+            "Check the cited claim in the evidence check below.", "", *settled,
+        ]  # fmt: skip
     return [*lines, ""]
 
 

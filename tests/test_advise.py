@@ -569,20 +569,42 @@ class PositionTest(unittest.TestCase):
                 advise.Ask._accept_position(data, folder, [])
             claim["load_bearing"] = True
             self.assertEqual(
-                advise.Ask._accept_position(data, folder, []), {"probabilities": {}, "base_rates": {}}
+                advise.Ask._accept_position(data, folder, []),
+                {"probabilities": {}, "base_rates": {}, "resolved": {}},
             )
 
-    def test_each_model_cites_a_claim_for_its_own_base_rate(self):
+    CLAIMS = {
+        "C1": {"id": "C1", "source": {"type": "url", "location": "https://example.com"}},
+        "C2": {"id": "C2", "confidence": "Unsourced"},
+    }
+
+    def test_each_model_cites_a_sourced_claim_for_its_own_base_rate(self):
         good = {"base_rates": {"F1": {"rate": 0.2, "claim": "C1"}}}
-        self.assertEqual(advise.validate_base_rates(good, ["F1"], {"C1"}, "p1")["F1"]["rate"], 0.2)
+        self.assertEqual(advise.validate_base_rates(good, ["F1"], self.CLAIMS, "p1")["F1"]["rate"], 0.2)
         for bad in (
             {"base_rates": {}},
             {"base_rates": {"F1": {"rate": 0.2, "claim": "C9"}}},
+            {"base_rates": {"F1": {"rate": 0.2, "claim": "C2"}}},
             {"base_rates": {"F1": {"rate": 2, "claim": "C1"}}},
             {"base_rates": {"F1": 0.2}},
         ):
             with self.subTest(bad=bad), self.assertRaises(advise.AdviseError):
-                advise.validate_base_rates(bad, ["F1"], {"C1"}, "p1")
+                advise.validate_base_rates(bad, ["F1"], self.CLAIMS, "p1")
+
+    def test_a_settled_prediction_names_its_answer_and_a_sourced_claim(self):
+        good = {"resolved": {"F1": {"answer": "yes", "claim": "C1"}}}
+        self.assertEqual(
+            advise.validate_resolved(good, ["F1", "F2"], self.CLAIMS, "p1"), {"F1": {"answer": "yes", "claim": "C1"}}
+        )
+        self.assertEqual(advise.validate_resolved({}, ["F1"], self.CLAIMS, "p1"), {})
+        for bad in (
+            {"resolved": {"F9": {"answer": "yes", "claim": "C1"}}},
+            {"resolved": {"F1": {"answer": "maybe", "claim": "C1"}}},
+            {"resolved": {"F1": {"answer": "no", "claim": "C2"}}},
+            {"resolved": ["F1"]},
+        ):
+            with self.subTest(bad=bad), self.assertRaises(advise.AdviseError):
+                advise.validate_resolved(bad, ["F1"], self.CLAIMS, "p1")
 
 
 class ResumeTest(unittest.TestCase):
@@ -760,14 +782,21 @@ class AskFlowTest(unittest.TestCase):
         if phase == "disprove":
             self.prompts[member.name] = prompt
         claim = {"id": "C1", "text": "x", "confidence": "Unsourced", "load_bearing": True}
+        rate = {
+            "id": "C2", "text": "Rain fell on 3 of 10 comparable days.", "confidence": "Likely",
+            "load_bearing": False,
+            "source": {"type": "url", "location": "https://example.com", "date": "undated",
+                       "quote": "Rain fell on 3 of 10 comparable days"},
+        }  # fmt: skip
         number = int(member.name[1:])
         data = {
             "frame": FRAME,
             "independent": {
                 "position": f"## Answers\n\nPosition {number} [C1].",
-                "claims": [claim],
+                "claims": [claim, rate],
                 "probabilities": dict.fromkeys(IDS, number / 10),
-                "base_rates": {key: {"rate": number / 20, "claim": "C1"} for key in IDS},
+                "base_rates": {key: {"rate": number / 20, "claim": "C2"} for key in IDS},
+                "resolved": {"F2": {"answer": "no", "claim": "C2"}} if number == 1 else {},
             },
             "disprove": {
                 "challenges": [
@@ -796,6 +825,7 @@ class AskFlowTest(unittest.TestCase):
             mock.patch.object(advise, "ADVICE_DIR", self.advice),
             mock.patch.object(advise, "run_agent", self.reply),
             mock.patch.object(advise, "cost_summary", return_value="Cost: 0"),
+            mock.patch.object(advise.cc, "fetch_url", return_value="Rain fell on 3 of 10 comparable days."),
             mock.patch("sys.stdin") as stdin,
             mock.patch("builtins.input", return_value="a"),
             mock.patch("builtins.print"),
@@ -829,9 +859,10 @@ class AskFlowTest(unittest.TestCase):
         result = (self.advice / "will-it-rain" / "RESULT.md").read_text()
         self.assertIn("| F1 | Will thing 0 happen? |", result)
         self.assertIn("| 0.10 (0.05 to 0.15) | 0.20 (0.10 to 0.30) | 0.40 (0.40 to 0.40) |", result)
-        self.assertIn("base 0.05 (P1:C1), 0.10 to 0.40 | base 0.10 (P2:C1), 0.20 to 0.40", result)
+        self.assertIn("base 0.05 (P1:C2), 0.10 to 0.40 | base 0.10 (P2:C2), 0.20 to 0.40", result)
         self.assertIn("> Doubt held by p1.", result)
         self.assertIn("> Doubt held by p3.", result)
+        self.assertIn("- **F2:** P1 says it already resolved no (P1:C2).", result)
         self.assertIn("2 of 6 attempts to disprove", result)
         self.assertIn("the claim's author conceded 0", result)
         entry = (

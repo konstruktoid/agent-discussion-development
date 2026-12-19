@@ -46,7 +46,8 @@ question separately and you will not see its work until the next section.
   "position": "Markdown. Cite each claim as [C1].",
   "claims": [],
   "probabilities": {"F1": 0.35, "F2": 0.6},
-  "base_rates": {"F1": {"rate": 0.2, "claim": "C4"}, "F2": {"rate": 0.5, "claim": "C5"}}
+  "base_rates": {"F1": {"rate": 0.2, "claim": "C4"}, "F2": {"rate": 0.5, "claim": "C5"}},
+  "resolved": {"F2": {"answer": "yes", "claim": "C6"}}
 }
 ```
 
@@ -58,7 +59,12 @@ question separately and you will not see its work until the next section.
 - `base_rates` holds, for each prediction, your own base rate for its comparison class and the claim
   in `claims` that establishes it: the source that counts how often comparable cases happened. Find
   it yourself; no other model's rate is given to you. Start from it, and say in the position what
-  moved you away from it. Use an empty object when there are no predictions.
+  moved you away from it. The claim needs a source or a command: a base rate cited to an unsourced
+  claim, or to a claim that says there is no base rate, is refused. Use an empty object when there
+  are no predictions.
+- `resolved` lists each prediction that has already happened or can no longer happen, with `yes` or
+  `no` and the sourced claim that shows it. Still give it a probability. Use an empty object when
+  none is settled.
 - The position has these headings: `## Answers` (one short paragraph per sub-question), then
   `## Forecast` when the reader wants one (each prediction, your probability, and why), then
   `## Suggestion` when the reader wants one (one recommendation, specific enough to start on), then

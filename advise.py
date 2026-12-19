@@ -76,6 +76,8 @@ COPILOT_UNUSED_SERVER = "githubiq"
 
 OUTPUTS = ("forecast", "suggestion", "both")
 VERDICTS = {"disproved": ("because", "instead", "risk", "evidence"), "stands": ("reason",)}
+ANSWERS = {"concede": ("reason",), "defend": ("reason", "evidence")}
+UNCHALLENGED = "No claim of this position was disproved, so it was not asked to reply."
 REFERENCE = re.compile(r"\b(P\d+):(C\d+)\b")
 SAVED_SOURCE = re.compile(
     r"positions/(P\d+)/sources/([A-Za-z0-9][A-Za-z0-9._-]*)\s*:?\s*(?:\"([^\"]+)\"|“([^”]+)”)?"
@@ -539,6 +541,42 @@ def validate_challenges(
                 raise AdviseError(f"{label} cites {position}:{claim}, which does not exist")
         challenges.append({"claim": item["claim"], "verdict": verdict, **fields})
     return challenges
+
+
+def validate_replies(
+    data: dict[str, Any], expected: set[str], claims: dict[str, set[str]], label: str
+) -> list[dict[str, str]]:
+    """Check that every disproved claim is answered once, and every defence names evidence."""
+    items = data.get("replies")
+    if not isinstance(items, list) or not all(isinstance(item, dict) for item in items):
+        raise AdviseError(f"{label} replies is not a list of objects")
+    named = [item.get("claim") for item in items]
+    if len(named) != len(set(named)) or set(named) != expected:
+        raise AdviseError(f"{label} must answer each of {', '.join(sorted(expected))} once")
+    replies = []
+    for item in items:
+        verdict = item.get("verdict")
+        if verdict not in ANSWERS:
+            raise AdviseError(f"{label} answer on {item['claim']} must be concede or defend")
+        fields = _texts(item, ANSWERS[verdict], f"{label} on {item['claim']}")
+        for position, claim in REFERENCE.findall(fields.get("evidence", "")):
+            if claim not in claims.get(position, set()):
+                raise AdviseError(f"{label} cites {position}:{claim}, which does not exist")
+        replies.append({"claim": item["claim"], "verdict": verdict, **fields})
+    return replies
+
+
+def validate_final(
+    data: dict[str, Any], ids: list[str], claims: dict[str, set[str]], label: str
+) -> dict[str, Any]:
+    """Check a final position, its probabilities, and what is left unresolved."""
+    final = _texts(data, ("position", "changed"), label)
+    unresolved = data.get("unresolved")
+    if not isinstance(unresolved, str):
+        raise AdviseError(f"{label} unresolved must be a string, empty if none")
+    validate_references(final["position"], claims, label)
+    probabilities = validate_probabilities(data, ids, label)
+    return {**final, "unresolved": unresolved.strip(), "probabilities": probabilities}
 
 
 def validate_references(text: str, claims: dict[str, set[str]], label: str) -> None:
@@ -1120,17 +1158,19 @@ def accept_frame(path: Path, forecast: bool) -> None:
 
 
 class Ask(Flow):
-    """An open question: framed, answered alone by each model, attacked once, summarised."""
+    """An open question: framed, answered alone, attacked once, answered once, and summarised."""
 
-    PHASES = ("frame", "independent", "check", "disprove", "summary", "result")
+    PHASES = ("frame", "independent", "check", "disprove", "reply", "summary", "result")
     LABELS = {
         "frame": "accepted frame", "independent": "independent positions",
-        "check": "evidence check", "disprove": "disproof", "summary": "summary", "result": "result",
+        "check": "evidence check", "disprove": "disproof", "reply": "replies", "summary": "summary",
+        "result": "result",
     }  # fmt: skip
     MEMBER_FILES = {
         "independent": ("position.md", "claims.json", "initial.json"),
         "check": ("checks.json",),
-        "disprove": ("final.json",),
+        "disprove": ("disproof.json",),
+        "reply": ("final.json",),
     }
 
     def __init__(
@@ -1288,10 +1328,9 @@ class Ask(Flow):
             print(f"  {self.dir / 'RESULT.md'} now shows these results")
         self.commit("evidence check")
 
-    def disprove(self) -> None:
-        """Have each model try to disprove every load-bearing claim of the other positions."""
-        frame, ids = self._frame(), self._ids()
-        files: dict[str, Any] = {"frame.json": frame}
+    def _positions(self) -> tuple[dict[str, Any], dict[str, set[str]], dict[str, set[str]]]:
+        """Collect every position for a packet, with its claim names and load-bearing claims."""
+        files: dict[str, Any] = {"frame.json": self._frame()}
         claims: dict[str, set[str]] = {}
         bearing: dict[str, set[str]] = {}
         for member in self.panel:
@@ -1302,30 +1341,71 @@ class Ask(Flow):
             loaded = cc.load_claims(folder / "claims.json")
             claims[label] = {claim["id"] for claim in loaded}
             bearing[label] = {f"{label}:{claim['id']}" for claim in loaded if claim["load_bearing"]}
+        return files, claims, bearing
+
+    def disprove(self) -> None:
+        """Have each model try to disprove every load-bearing claim of the other positions."""
+        files, claims, bearing = self._positions()
         for member in self.panel:
             folder, own = self.dir / member.name, self.label(member)
-            if (folder / "final.json").is_file():
+            if (folder / "disproof.json").is_file():
                 continue
             expected = set().union(*(names for label, names in bearing.items() if label != own))
             task = self._task(
                 "Disprove", web=False,
                 extra=f"Your own position is {own}. Attack each of: {', '.join(sorted(expected)) or 'none'}.",
             )  # fmt: skip
+            challenges = self._reply(
+                member, "disprove", task, files, False, "challenges",
+                lambda data, member=member, expected=expected: validate_challenges(
+                    data, expected, claims, member.name
+                ),
+            )  # fmt: skip
+            write_json(folder / "disproof.json", {"challenges": challenges})
+
+    def disproofs_of(self, member: Participant) -> list[dict[str, str]]:
+        """Every disproof another model made of this member's claims."""
+        own = self.label(member) + ":"
+        return [
+            {"attacked_by": self.label(other), **item}
+            for other in self.panel
+            if other is not member
+            for item in read_json(self.dir / other.name / "disproof.json")["challenges"]
+            if item["verdict"] == "disproved" and item["claim"].startswith(own)
+        ]
+
+    def reply(self) -> None:
+        """Let each model answer the disproofs of its own claims once, then give its final position."""
+        files, claims, _ = self._positions()
+        ids = self._ids()
+        for member in self.panel:
+            folder = self.dir / member.name
+            if (folder / "final.json").is_file():
+                continue
+            disproofs = self.disproofs_of(member)
+            if not disproofs:
+                initial = read_json(folder / "initial.json")
+                write_json(
+                    folder / "final.json",
+                    {
+                        "replies": [], "position": (folder / "position.md").read_text(encoding="utf-8").strip(),
+                        "changed": UNCHALLENGED, "unresolved": "", "probabilities": initial["probabilities"],
+                    },
+                )  # fmt: skip
+                continue
+            expected = {item["claim"] for item in disproofs}
+            task = self._task(
+                "Reply", web=False,
+                extra=f"Your own position is {self.label(member)}. Answer each of: {', '.join(sorted(expected))}.",
+            )  # fmt: skip
 
             def accept(data: dict[str, Any], member=member, expected=expected) -> dict[str, Any]:
-                challenges = validate_challenges(data, expected, claims, member.name)
-                final = _texts(data, ("position", "changed"), member.name)
-                unresolved = data.get("unresolved")
-                if not isinstance(unresolved, str):
-                    raise AdviseError(f"{member.name} unresolved must be a string, empty if none")
-                validate_references(final["position"], claims, member.name)
-                probabilities = validate_probabilities(data, ids, member.name)
-                return {
-                    "challenges": challenges, **final, "unresolved": unresolved.strip(),
-                    "probabilities": probabilities,
-                }  # fmt: skip
+                replies = validate_replies(data, expected, claims, member.name)
+                return {"replies": replies, **validate_final(data, ids, claims, member.name)}
 
-            final = self._reply(member, "disprove", task, files, False, "challenges", accept)
+            final = self._reply(
+                member, "reply", task, {**files, "disproofs.json": disproofs}, False, "replies", accept
+            )
             write_json(folder / "final.json", final)
 
     def summary(self) -> None:
@@ -1334,7 +1414,7 @@ class Ask(Flow):
         for member in self.panel:
             folder, label = self.dir / member.name, self.label(member)
             files[f"final/{label}.json"] = folder / "final.json"
-            for name in ("claims.json", "checks.json"):
+            for name in ("claims.json", "checks.json", "disproof.json"):
                 files[f"positions/{label}/{name}"] = folder / name
         text = self._session(
             self.panel[1], "summary", self._task("Summary", web=False), files, web=False
@@ -1399,30 +1479,37 @@ def _tested(evidence: str, directory: Path) -> str:
 def render_disproof(
     directory: Path, panel: list[Participant], final: dict[str, dict[str, Any]]
 ) -> list[str]:
-    """List every claim a model disproved, with what the evidence check says about the disproof."""
-    total = disproved = 0
+    """List every disproof and its reply, with what the evidence check says about each side."""
+    owner = {Ask.label(member): member.name for member in panel}
+    total = disproved = conceded = 0
     rows = []
     for member in panel:
-        for item in final[member.name]["challenges"]:
+        for item in read_json(directory / member.name / "disproof.json")["challenges"]:
             total += 1
             if item["verdict"] != "disproved":
                 continue
             disproved += 1
+            replies = final[owner[item["claim"].split(":")[0]]]["replies"]
+            answer = next((reply for reply in replies if reply["claim"] == item["claim"]), None)
+            conceded += bool(answer and answer["verdict"] == "concede")
+            response = f"{answer['verdict']}: {answer['reason']}" if answer else "-"
+            tested = _tested(answer["evidence"], directory) if answer and answer["verdict"] == "defend" else "-"
             cells = (
                 item["claim"], Ask.label(member), item["because"], item["instead"], item["risk"],
-                item["evidence"], _tested(item["evidence"], directory),
+                _tested(item["evidence"], directory), response, tested,
             )  # fmt: skip
             rows.append("| " + " | ".join(_cell(cell) for cell in cells) + " |")
     lines = [
         "## Disproof", "",
-        f"{disproved} of {total} attempts to disprove a load-bearing claim succeeded in the attacker's view.",
-        "The last column is the evidence check on what the attacker cited; agreement between models is not evidence.",
+        f"{disproved} of {total} attempts to disprove a load-bearing claim succeeded in the attacker's view; "
+        f"the claim's author conceded {conceded}.",
+        "The Tested columns are the evidence check on what each side cited; agreement between models is not evidence.",
         "",
     ]  # fmt: skip
     if rows:
         lines += [
-            "| Claim | Attacked by | Because | Instead | Risk | Evidence | Tested |",
-            "|---|---|---|---|---|---|---|",
+            "| Claim | Attacked by | Because | Instead | Risk | Tested | Reply | Reply tested |",
+            "|---|---|---|---|---|---|---|---|",
             *rows,
             "",
         ]

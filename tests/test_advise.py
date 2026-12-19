@@ -511,6 +511,42 @@ class ChallengeTest(unittest.TestCase):
                 advise.validate_challenges({"challenges": bad}, expected, self.CLAIMS, "p1")
 
 
+class ReplyStepTest(unittest.TestCase):
+    CLAIMS = {"P1": {"C1", "C2"}, "P2": {"C1"}}
+
+    def test_every_disproof_is_answered_once_and_a_defence_needs_evidence(self):
+        concede = {"claim": "P1:C1", "verdict": "concede", "reason": "Fair."}
+        defend = {"claim": "P1:C2", "verdict": "defend", "reason": "No.", "evidence": "P2:C1"}
+        expected = {"P1:C1", "P1:C2"}
+        found = advise.validate_replies({"replies": [concede, defend]}, expected, self.CLAIMS, "p1")
+        self.assertEqual([item["verdict"] for item in found], ["concede", "defend"])
+        for bad in (
+            [concede],
+            [concede, concede],
+            [concede, defend | {"evidence": ""}],
+            [concede, defend | {"evidence": "P2:C7"}],
+            [concede, defend | {"verdict": "ignore"}],
+        ):
+            with self.subTest(bad=bad), self.assertRaises(advise.AdviseError):
+                advise.validate_replies({"replies": bad}, expected, self.CLAIMS, "p1")
+
+    def test_only_disproofs_of_the_members_own_claims_are_sent(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            ask = make_ask(temporary)
+            disproved = {"verdict": "disproved", "because": "b", "instead": "i", "risk": "r", "evidence": "e"}
+            challenges = {
+                "p1": [{"claim": "P2:C1", **disproved}],
+                "p2": [{"claim": "P1:C1", **disproved}, {"claim": "P3:C1", "verdict": "stands", "reason": "r"}],
+                "p3": [{"claim": "P1:C1", "verdict": "stands", "reason": "r"}],
+            }
+            for name, items in challenges.items():
+                (Path(temporary) / name).mkdir()
+                advise.write_json(Path(temporary) / name / "disproof.json", {"challenges": items})
+            mine = ask.disproofs_of(ask.panel[0])
+            self.assertEqual([(item["claim"], item["attacked_by"]) for item in mine], [("P1:C1", "P2")])
+            self.assertEqual(ask.disproofs_of(ask.panel[2]), [])
+
+
 class AlignmentTest(TopicTest):
     def test_guessing_comes_first_only_when_it_is_most(self):
         self.respond("accept")
@@ -570,6 +606,9 @@ class AskFlowTest(unittest.TestCase):
                     {"claim": f"P{other}:C1", "verdict": "stands", "reason": "Tried; it held."}
                     for other in (1, 2, 3) if other != number
                 ],
+            },
+            "reply": {
+                "replies": [{"claim": "P1:C1", "verdict": "defend", "reason": "Too narrow.", "evidence": "P1:C1"}],
                 "position": "Final [P2:C1].", "probabilities": dict.fromkeys(IDS, 0.4),
                 "changed": f"Nothing, said {member.name}.", "unresolved": f"Doubt held by {member.name}.",
             },
@@ -604,17 +643,25 @@ class AskFlowTest(unittest.TestCase):
                 self.assertNotIn(spec.partition(":")[2], item["text"])
             if item["phase"] == "independent":
                 self.assertEqual(item["files"], ["QUESTION.md", "frame.json"])
+        replies = [item for item in self.sessions if item["phase"] == "reply"]
+        self.assertEqual([item["member"] for item in replies], ["p1"])
+        self.assertIn("disproofs.json", replies[0]["files"])
         attacks = [item for item in self.sessions if item["phase"] == "disprove"]
         self.assertIn("positions/P3/checks.json", attacks[0]["files"])
         self.assertIn("Attack each of: P2:C1, P3:C1.", attacks[0]["text"] + self.prompts["p1"])
 
         result = (self.advice / "will-it-rain" / "RESULT.md").read_text()
         self.assertIn("| F1 | Will thing 0 happen? |", result)
-        self.assertIn("| 0.10 (0.05 to 0.15) | 0.20 (0.10 to 0.30) | 0.40 (0.40 to 0.40) |", result)
-        self.assertIn("base 0.15 (P3:C1), 0.30 to 0.40", result)
-        self.assertIn("> Doubt held by p2.", result)
+        self.assertIn("| 0.10 (0.05 to 0.15) | 0.20 (0.10 to 0.30) | 0.30 (0.20 to 0.40) |", result)
+        self.assertIn("base 0.05 (P1:C1), 0.10 to 0.40 | base 0.10 (P2:C1), 0.20 to 0.20", result)
+        self.assertIn("> Doubt held by p1.", result)
+        self.assertIn(advise.UNCHALLENGED, result)
         self.assertIn("2 of 6 attempts to disprove", result)
-        row = "| P1:C1 | P2 | Too broad. | Narrower. | Overreach. | P2:C1 | P2:C1 unsourced, command none |"
+        self.assertIn("the claim's author conceded 0", result)
+        row = (
+            "| P1:C1 | P2 | Too broad. | Narrower. | Overreach. | P2:C1 unsourced, command none "
+            "| defend: Too narrow. | P1:C1 unsourced, command none |"
+        )
         self.assertIn(row, result)
         self.assertIn("### P3: copilot:gemini-3", result)
         self.assertTrue(result.startswith("# Will it rain?\n\n**Most of this is guessing:** 3 of 3"))

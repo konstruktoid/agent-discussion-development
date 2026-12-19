@@ -72,7 +72,7 @@ The working directory holds `frame.json` and, under `positions/`, every position
 the result of checking them (`checks.json`), and the saved sources. The positions are labelled `P1`,
 `P2`, and so on; the task line says which one is yours and lists the load-bearing claims of the
 others. You have no web access. Agreement between positions is not evidence, and this is not a
-discussion: try to disprove each listed claim, once.
+discussion: try to disprove each listed claim, once. Each author may answer your disproofs once.
 
 ```json
 {
@@ -86,6 +86,33 @@ discussion: try to disprove each listed claim, once.
       "evidence": "A claim such as P1:C4, or positions/P2/sources/FILE: \"the exact words\""
     },
     {"claim": "P3:C1", "verdict": "stands", "reason": "What you tried, and why it failed."}
+  ]
+}
+```
+
+- Give exactly one verdict for each listed claim. A disproof reads as one sentence: "I disagree with
+  [claim] because [because]. Instead: [instead]. The risk in that approach is [risk]."
+- `disproved` needs evidence. The strongest evidence is a claim whose quote was found or whose
+  command passed, or words copied exactly from a saved source; the script looks the words up. Model
+  judgement alone is reported as such. If you cannot disprove a claim with evidence, its verdict is
+  `stands`.
+- Read the saved source around the quote, not only the quote: `quote-found` means the words exist,
+  not that they support the claim. A claim stronger than its source is disproved.
+- `checks.json` already reports missing quotes and failed commands. Do not disprove a claim only
+  for that; say what it means for the claim.
+
+## Reply
+
+You are called only if another model disproved one of your claims. The working directory holds
+the same positions as before and `disproofs.json`, every disproof of your claims, each with the
+label of the position that made it. You have no web access. Answer each disproved claim once, then
+give your final position.
+
+```json
+{
+  "replies": [
+    {"claim": "P1:C2", "verdict": "concede", "reason": "What the disproof shows, and what changes."},
+    {"claim": "P1:C4", "verdict": "defend", "reason": "Why the disproof fails.", "evidence": "P1:C5"}
   ],
   "position": "Your final position, Markdown, with the same headings. Cite claims as [P1:C2].",
   "probabilities": {"F1": 0.3, "F2": 0.6},
@@ -94,25 +121,20 @@ discussion: try to disprove each listed claim, once.
 }
 ```
 
-- Give exactly one verdict for each listed claim. A disproof reads as one sentence: "I disagree with
-  [claim] because [because]. Instead: [instead]. The risk in that approach is [risk]."
-- `disproved` needs evidence. The strongest evidence is a claim whose quote was found or whose
-  command passed, or words copied exactly from a saved source; the script looks the words up. Model judgement alone is reported as such. If you cannot disprove a claim with
-  evidence, its verdict is `stands`.
-- Read the saved source around the quote, not only the quote: `quote-found` means the words exist,
-  not that they support the claim. A claim stronger than its source is disproved.
-- `checks.json` already reports missing quotes and failed commands. Do not disprove a claim only
-  for that; say what it means for the claim.
-- Change your probabilities for evidence, not because others disagree. If nothing survived your
-  attack that is better evidence than yours, keep your numbers and say why.
-- The reader sees each disproof, what the evidence check says about it, and what you leave
-  unresolved, in your words.
+- `defend` needs evidence of the same kinds a disproof may use. Confidence is not evidence; concede a
+  disproof you cannot answer with evidence.
+- When several models disproved the same claim, one answer covers them all.
+- Change your probabilities for evidence, not because others disagree. If no disproof holds, keep
+  your numbers and say why.
+- This is the last exchange. The reader sees each disproof, your answer, what the evidence check
+  says about both, and what you leave unresolved, in your words.
 
 ## Summary
 
-The working directory holds `frame.json`, each final position with its challenges under `final/`,
-and each position's claims and their check results under `positions/`, all unnamed. You did not
-write the frame. A claim that was disproved with checked evidence carries no weight. Write
+The working directory holds `frame.json`, each final position with its replies under `final/`, and
+each position's claims, check results, and disproofs of other positions under `positions/`, all
+unnamed. You did not write the frame. A claim disproved with checked evidence, and not defended with
+better evidence, carries no weight. Write
 the summary in Markdown, not JSON, under 500 words. Open with the most decision-relevant statement,
 before the first heading. If most of the final positions rest on guessing, say so there.
 

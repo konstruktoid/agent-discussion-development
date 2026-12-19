@@ -930,6 +930,54 @@ class SettingsTest(unittest.TestCase):
         self.assertIn("| yes |", text)
         self.assertIn("A setting any model shows as required is not beyond that benchmark", text)
 
+    def test_unchecked_is_not_beyond_and_a_partly_checked_setting_is_flagged(self):
+        panel = [advise.Participant("p1", "copilot", "gpt-6"), advise.Participant("p2", "claude", "opus")]
+        no = {"status": "not_required", "claim": "C1", "version": "v"}
+        yes = {"status": "required", "claim": "C2", "version": "v"}
+        unknown = {"status": "unknown"}
+        initial = {
+            "p1": {"settings": [{"name": "a", "coverage": {"CIS": no, "DISA": yes}},
+                                {"name": "b", "coverage": {"CIS": no, "DISA": no}}]},
+            "p2": {"settings": [{"name": "a", "coverage": {"CIS": unknown, "DISA": unknown}},
+                                {"name": "b", "coverage": {"CIS": no, "DISA": no}}]},
+        }  # fmt: skip
+        rows = {row["name"]: row for row in advise.settings_coverage(panel, initial)}
+        self.assertEqual(rows["a"]["may_be_called_beyond"], [])
+        self.assertTrue(rows["a"]["partly_checked"])
+        self.assertFalse(rows["a"]["disputed"])
+        self.assertEqual(rows["b"]["may_be_called_beyond"], ["CIS", "DISA"])
+        text = "\n".join(advise.render_settings(["CIS", "DISA"], list(rows.values())))
+        self.assertIn("| one position has not checked |", text)
+
+    def test_a_setting_the_collection_already_sets_is_listed_apart_from_the_candidates(self):
+        panel = [advise.Participant("p1", "copilot", "gpt-6")]
+        no = {"status": "not_required", "claim": "C1", "version": "v"}
+        initial = {"p1": {"settings": [
+            {"name": "lockdown", "held": "yes", "held_claim": "C3", "coverage": {"CIS": no}},
+            {"name": "slab_nomerge", "held": "no", "coverage": {"CIS": no}},
+        ]}}  # fmt: skip
+        text = "\n".join(advise.render_settings(["CIS"], advise.settings_coverage(panel, initial)))
+        self.assertIn("| slab_nomerge |", text)
+        self.assertNotIn("| lockdown |", text)
+        self.assertIn("- lockdown (P1:C3)", text)
+
+    def test_held_is_validated(self):
+        base = self.setting()["settings"][0]
+        with self.assertRaises(advise.AdviseError):
+            advise.validate_settings({"settings": [base | {"held": "maybe"}]}, self.BENCHMARKS, self.CLAIMS, "p1")
+        with self.assertRaises(advise.AdviseError):
+            advise.validate_settings({"settings": [base | {"held": "yes"}]}, self.BENCHMARKS, self.CLAIMS, "p1")
+        with self.assertRaises(advise.AdviseError):
+            advise.validate_settings(
+                {"settings": [base | {"held": "yes", "held_claim": "C3"}]}, self.BENCHMARKS, self.CLAIMS, "p1"
+            )
+        found = advise.validate_settings(
+            {"settings": [base | {"held": "yes", "held_claim": "C1"}]}, self.BENCHMARKS, self.CLAIMS, "p1"
+        )
+        self.assertEqual((found[0]["held"], found[0]["held_claim"]), ("yes", "C1"))
+        default = advise.validate_settings(self.setting(), self.BENCHMARKS, self.CLAIMS, "p1")
+        self.assertEqual(default[0]["held"], "unknown")
+
     def test_the_frame_names_the_benchmarks(self):
         data = {"sub_questions": ["a?", "b?", "c?"], "benchmarks": [" CIS ", "DISA STIG", "CIS"]}
         self.assertEqual(advise.validate_frame(data, False)["benchmarks"], ["CIS", "DISA STIG"])

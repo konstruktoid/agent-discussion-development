@@ -36,6 +36,8 @@ Read `QUESTION.md`. Propose how the question should be broken down:
   question asks which things, such as which settings, and you do not yet know the candidates, give an
   empty `predictions` list and say why in `predictions_deferred`. The predictions are then written
   from the positions, after the models have researched. Do not guess the candidates.
+- A prediction never concerns a setting or change the collection already has, unless the question asks
+  about it; check the collection before you write one.
 - A prediction is a yes-or-no question with a date after today and a resolution source that a
   person without your context could check on that date. "Will security improve" cannot be resolved;
   "Will kernel.org list a 7.x release with Landlock ABI version 8 by 2027-06-30" can.
@@ -67,7 +69,8 @@ question separately and you will not see its work until the next section.
       "coverage": {
         "CIS": {"status": "not_required", "claim": "C7", "version": "RHEL 10 v1.0.1"},
         "DISA STIG": {"status": "required", "claim": "C8", "version": "RHEL 10 STIG V1R3, V-281303"}
-      }
+      },
+      "held": "no"
     }
   ]
 }
@@ -96,6 +99,10 @@ question separately and you will not see its work until the next section.
   benchmark must have a claim that it is absent from that benchmark. The claim must be
   load-bearing and carry a source or a command, so that the others can attack it. Use `unknown`
   when you could not check, and say so; never call a setting beyond a benchmark you did not check.
+  Also give `held`: `yes` when the collection under `--context` already sets it (and `held_claim`,
+  a load-bearing claim with a command or source that shows it), `no` when you searched and it does
+  not, `unknown` when you could not look. Propose only settings the collection does not already set;
+  list one it does set only with `held: yes`, so that the others do not treat it as new.
   Use an empty list when you propose no setting.
 - The position has these headings: `## Answers` (one short paragraph per sub-question), then
   `## Forecast` when the reader wants one (each prediction, your probability, and why), then
@@ -234,7 +241,10 @@ author conceded: it carries no weight), `contested` (disproved, and defended or 
 `open` (only found unsupported: it keeps its weight, and the check that would settle it is listed).
 `settings-coverage.json`, when present, gives each proposed setting's status per benchmark as the
 positions reported it. A setting any position shows as required by a benchmark is not beyond that
-benchmark: say which claim shows it, and list a dispute under disagreement. `saved-source-checks.json` gives, for each source a disproof or a defence quotes, whether the quoted
+benchmark: say which claim shows it, and list a dispute under disagreement. Call a setting beyond a
+benchmark only when it is in that setting's `may_be_called_beyond`; otherwise say the benchmark is
+unchecked for it. A setting with a `held_by` entry is already in the collection: it is not a candidate
+and no recommendation adopts it. `saved-source-checks.json` gives, for each source a disproof or a defence quotes, whether the quoted
 words are in it (`quote-found`), are in it as a short phrase too brief to tie the source to the claim
 (`short-quote-found`, weaker), or are not (`quote-missing`); a disproof or defence whose quote is
 missing is unchecked. You did not write the frame. A claim disproved with checked evidence, and not defended with

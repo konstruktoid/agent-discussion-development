@@ -513,6 +513,7 @@ def validate_frame(
 
 
 COVERAGE = ("required", "not_required", "unknown")
+HELD = ("yes", "no", "unknown")
 
 
 def validate_settings(
@@ -535,6 +536,15 @@ def validate_settings(
             raise AdviseError(f"{label} has a setting without a name")
         if not isinstance(coverage, dict) or set(coverage) != set(benchmarks):
             raise AdviseError(f"{label} setting {name} must give its coverage by each of {', '.join(benchmarks)}")
+        held = item.get("held", "unknown")
+        if held not in HELD:
+            raise AdviseError(f"{label} setting {name}: held must be one of {', '.join(HELD)}")
+        held_claim = None
+        if held == "yes":
+            held_claim = item.get("held_claim")
+            _evidence_claim(claims, held_claim, f"setting {name}, held", label)
+            if not claims[held_claim].get("load_bearing"):
+                raise AdviseError(f"{label} setting {name}, held: must cite a load-bearing claim")
         entries = {}
         for benchmark in benchmarks:
             entry = coverage[benchmark]
@@ -552,7 +562,8 @@ def validate_settings(
             if not isinstance(version, str) or not version.strip():
                 raise AdviseError(f"{label} {where} must name the edition checked, such as RHEL 10 STIG V1R3")
             entries[benchmark] = {"status": status, "claim": entry["claim"], "version": version.strip()}
-        settings.append({"name": name.strip(), "coverage": entries})
+        found = {"name": name.strip(), "held": held, "coverage": entries}
+        settings.append(found | ({"held_claim": held_claim} if held_claim else {}))
     return settings
 
 
@@ -1872,15 +1883,20 @@ def settings_coverage(panel: list[Participant], initial: dict[str, dict[str, Any
     merged: dict[str, dict[str, Any]] = {}
     for member in panel:
         for item in initial[member.name].get("settings") or []:
-            row = merged.setdefault(item["name"].casefold(), {"name": item["name"], "coverage": {}})
+            row = merged.setdefault(item["name"].casefold(), {"name": item["name"], "coverage": {}, "held_by": []})
+            if item.get("held") == "yes":
+                row["held_by"].append(f"{Ask.label(member)}:{item['held_claim']}")
             for benchmark, entry in item["coverage"].items():
                 reports = row["coverage"].setdefault(benchmark, [])
                 reports.append({"by": Ask.label(member), **entry})
     for row in merged.values():
-        for reports in row["coverage"].values():
+        row.update(disputed=False, partly_checked=False, may_be_called_beyond=[])
+        for benchmark, reports in row["coverage"].items():
             statuses = {report["status"] for report in reports}
-            row.setdefault("disputed", False)
             row["disputed"] = row["disputed"] or {"required", "not_required"} <= statuses
+            row["partly_checked"] = row["partly_checked"] or ("unknown" in statuses and len(statuses) > 1)
+            if statuses == {"not_required"}:
+                row["may_be_called_beyond"].append(benchmark)
     return list(merged.values())
 
 
@@ -1893,6 +1909,8 @@ def render_settings(benchmarks: list[str], rows: list[dict[str, Any]]) -> list[s
         "| Setting | " + " | ".join(_cell(name) for name in benchmarks) + " | Disputed |",
         "|---|" + "---|" * (len(benchmarks) + 1),
     ]  # fmt: skip
+    held = [row for row in rows if row["held_by"]]
+    rows = [row for row in rows if not row["held_by"]]
     for row in rows:
         cells = []
         for benchmark in benchmarks:
@@ -1902,8 +1920,16 @@ def render_settings(benchmarks: list[str], rows: list[dict[str, Any]]) -> list[s
                 + (f":{report['claim']} ({_cell(report['version'])})" if "claim" in report else "")
                 for report in reports
             ) or "not reported")  # fmt: skip
-        lines.append(f"| {_cell(row['name'])} | " + " | ".join(cells) + f" | {'yes' if row['disputed'] else 'no'} |")
-    return [*lines, ""]
+        flag = "yes" if row["disputed"] else "one position has not checked" if row["partly_checked"] else "no"
+        lines.append(f"| {_cell(row['name'])} | " + " | ".join(cells) + f" | {flag} |")
+    lines.append("")
+    if held:
+        lines += [
+            "Settings the collection already sets are not candidates; they are listed so that no forecast "
+            "or suggestion treats them as new:", "",
+            *(f"- {_cell(row['name'])} ({', '.join(row['held_by'])})" for row in held), "",
+        ]  # fmt: skip
+    return lines
 
 
 def claim_statuses(

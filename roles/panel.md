@@ -34,6 +34,8 @@ Read `QUESTION.md`. Propose how the question should be broken down:
 - Check that each prediction is still open before you propose it. Search its resolution source: if
   the event has already happened or can no longer happen, leave the prediction out or ask something
   that is still open. A prediction whose answer is already published measures nothing.
+- Resolution sources and comparison classes cite the publisher's own page. Never cite an unofficial
+  copy of a CIS Benchmark or of any licensed document: a mirror, a re-upload, or a third-party host.
 - Name a comparison class for each prediction, not a base rate: each model finds its own rate, so
   that no single number anchors them all.
 - Spread the predictions across the sub-questions. Avoid predictions that are near-certain either way.
@@ -74,6 +76,8 @@ question separately and you will not see its work until the next section.
   `## Forecast` when the reader wants one (each prediction, your probability, and why), then
   `## Suggestion` when the reader wants one (one recommendation, specific enough to start on), then
   `## What Would Change This`.
+- Never cite an unofficial copy of a CIS Benchmark or of any licensed document, whatever its host.
+  Cite the publisher's page, or leave the claim without a source and mark it Unsourced.
 - Copy quotes from the source. A quote reconstructed from a search result or a summary will fail
   the check. State a claim no more strongly than its source does.
 - Stop researching when your answer has stopped changing. The lookup limit is a ceiling.

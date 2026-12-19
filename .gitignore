@@ -1,4 +1,5 @@
 .logs/
 __pycache__/
-advice/*/sources/
-advice/*/*/sources/
+# Each question's files cite sources, some of them unofficial copies, so they are kept out of the repository.
+advice/
+command-output.json

@@ -10,7 +10,7 @@ in `README.md`.
 | Python 3.11 or later | Everything. No packages. |
 | `claude` | The author, the first reviewer, and `claude:` panel members. Must support `--restricted`; its flags were read from version 2.1.353. |
 | `copilot` | A second reviewer or a panel member on that interface. Its flags were read from version 1.0.129. |
-| `git` | One commit per phase. Not needed with `--no-commit`. |
+| `git` | One commit per phase, unless git ignores the directory, which it does for `advice/` by default. Not needed with `--no-commit`. |
 | `pdftotext` | Sources that are PDF files. Without it they are `source-unreadable`. |
 
 Each interface must already be signed in. The script does not handle credentials.
@@ -118,7 +118,7 @@ In `advice/TOPIC/`:
 | `progress.json` | Script, the phases that completed and the context directory, relative to the repository | Yes |
 | `.logs/` | Script. Full transcripts, mode 0700. | No |
 
-A commit covers the topic directory only, so other staged work is not included.
+A commit covers the topic directory only, so other staged work is not included. `advice/` is in `.gitignore`: a question's files are not committed unless you add them with `git add -f`, because they can cite unofficial copies of benchmarks. Command output is written to `command-output.json`, which is never committed.
 
 ## Checks
 

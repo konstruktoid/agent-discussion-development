@@ -567,6 +567,38 @@ class PositionTest(unittest.TestCase):
                 advise.validate_base_rates(bad, ["F1"], {"C1"}, "p1")
 
 
+class ResumeTest(unittest.TestCase):
+    def test_a_member_with_a_missing_position_file_is_asked_again(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            ask = make_ask(temporary)
+            advise.write_json(Path(temporary) / "frame.json", FRAME)
+            for member in ask.panel:
+                folder = Path(temporary) / member.name
+                folder.mkdir()
+                for name in ask.MEMBER_FILES["independent"]:
+                    (folder / name).write_text("{}")
+            (Path(temporary) / "p2" / "claims.json").unlink()
+            asked = []
+            with mock.patch.object(ask, "_reply", lambda member, *rest: asked.append(member.name) or {}):
+                ask.independent()
+            self.assertEqual(asked, ["p2"])
+
+    def test_disproof_refuses_claims_changed_after_the_check(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            ask = make_ask(temporary)
+            advise.write_json(Path(temporary) / "frame.json", FRAME)
+            claim = {"id": "C1", "text": "x", "confidence": "Unsourced", "load_bearing": True}
+            for member in ask.panel:
+                folder = Path(temporary) / member.name
+                folder.mkdir()
+                advise.write_json(folder / "claims.json", {"claims": [claim]})
+                digest = advise.cc.digest(folder / "claims.json")
+                advise.write_json(folder / "checks.json", {"claims_sha256": digest, "results": {}})
+            advise.write_json(Path(temporary) / "p3" / "claims.json", {"claims": [claim | {"text": "y"}]})
+            with self.assertRaisesRegex(advise.AdviseError, "p3/claims.json changed"):
+                ask._positions()
+
+
 class SummaryTest(unittest.TestCase):
     def test_a_json_summary_is_refused(self):
         with tempfile.TemporaryDirectory() as temporary:

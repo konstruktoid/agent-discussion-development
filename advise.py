@@ -1351,7 +1351,7 @@ class Ask(Flow):
         frame, ids = self._frame(), self._ids()
         for member in self.panel:
             folder = self.dir / member.name
-            if (folder / "initial.json").is_file():
+            if all((folder / name).is_file() for name in self.MEMBER_FILES["independent"]):
                 continue
             initial = self._reply(
                 member, "independent", self._task("Position", web=True), {"frame.json": frame},
@@ -1402,6 +1402,10 @@ class Ask(Flow):
             for name in ("position.md", "claims.json", "checks.json", "initial.json", "sources"):
                 if (folder / name).exists():
                     files[f"positions/{label}/{name}"] = folder / name
+            if read_json(folder / "checks.json")["claims_sha256"] != cc.digest(folder / "claims.json"):
+                raise AdviseError(
+                    f"{member.name}/claims.json changed after the evidence check: run 'advise.py check {self.name}'"
+                )
             loaded = cc.load_claims(folder / "claims.json")
             claims[label] = {claim["id"] for claim in loaded}
             bearing[label] = {f"{label}:{claim['id']}" for claim in loaded if claim["load_bearing"]}

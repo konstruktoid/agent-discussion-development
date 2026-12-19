@@ -1462,6 +1462,8 @@ class Ask(Flow):
         ).strip()
         if not text:
             raise AdviseError("the summary is empty")
+        if text.startswith(("{", "```json")):
+            raise AdviseError("the summary is JSON, and it must be Markdown: repeat the command to ask again")
         (self.dir / "summary.md").write_text(text + "\n", encoding="utf-8")
 
     def render(self) -> str:
@@ -1508,7 +1510,8 @@ def quoted_evidence(evidence: str, directory: Path) -> list[str]:
             continue
         result = read_json(folder / "checks.json")["results"].get(claim_id) or {}
         quote = (claim.get("source") or {}).get("quote")
-        status = f"{result.get('evidence', 'not checked')}, command {(result.get('command') or {}).get('status', 'none')}"
+        command = (result.get("command") or {}).get("status", "none")
+        status = f"{result.get('evidence', 'not checked')}, command {command}"
         lines.append(f"  - {position}:{claim_id} ({claim['confidence']}, {status}): {_cell(claim['text'])}")
         if quote:
             lines.append(f"    > {_cell(quote)}")

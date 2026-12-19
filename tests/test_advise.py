@@ -553,6 +553,19 @@ class PositionTest(unittest.TestCase):
                 advise.validate_base_rates(bad, ["F1"], {"C1"}, "p1")
 
 
+class SummaryTest(unittest.TestCase):
+    def test_a_json_summary_is_refused(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            ask = make_ask(temporary)
+            for member in ask.panel:
+                (Path(temporary) / member.name).mkdir()
+            advise.write_json(Path(temporary) / "frame.json", FRAME)
+            with mock.patch.object(ask, "_session", return_value='{"summary": "x"}'):
+                with self.assertRaisesRegex(advise.AdviseError, "must be Markdown"):
+                    ask.summary()
+            self.assertFalse((Path(temporary) / "summary.md").exists())
+
+
 class QuotedEvidenceTest(unittest.TestCase):
     def test_cited_claims_and_saved_sources_are_quoted_and_looked_up(self):
         with tempfile.TemporaryDirectory() as temporary:

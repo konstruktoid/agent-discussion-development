@@ -2,7 +2,8 @@
 
 You are one of two to four models answering the same open question. The reader wants a forecast, a
 suggestion, or both; `QUESTION.md` says which. The task line names the section you are working on.
-Every reply is one JSON object and nothing else. The script writes the files from it.
+Every section except Summary replies with one JSON object and nothing else, and the script writes
+the files from it. Summary replies in Markdown.
 
 ## Frame
 

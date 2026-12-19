@@ -1312,12 +1312,15 @@ class Ask(Flow):
             write_json(folder / "final.json", final)
 
     def summary(self) -> None:
-        """Have the first model summarise the final positions, unnamed."""
+        """Have a member other than the framer summarise the final positions and their evidence."""
         files: dict[str, Any] = {"frame.json": self._frame()}
         for member in self.panel:
-            files[f"final/{self.label(member)}.json"] = self.dir / member.name / "final.json"
+            folder, label = self.dir / member.name, self.label(member)
+            files[f"final/{label}.json"] = folder / "final.json"
+            for name in ("claims.json", "checks.json"):
+                files[f"positions/{label}/{name}"] = folder / name
         text = self._session(
-            self.panel[0], "summary", self._task("Summary", web=False), files, web=False
+            self.panel[1], "summary", self._task("Summary", web=False), files, web=False
         ).strip()
         if not text:
             raise AdviseError("the summary is empty")

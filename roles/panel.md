@@ -106,8 +106,9 @@ discussion: try to disprove each listed claim, once.
 
 ## Summary
 
-The working directory holds `frame.json` and, under `final/`, each final position with its
-challenges, unnamed. A claim that was disproved with checked evidence carries no weight. Write
+The working directory holds `frame.json`, each final position with its challenges under `final/`,
+and each position's claims and their check results under `positions/`, all unnamed. You did not
+write the frame. A claim that was disproved with checked evidence carries no weight. Write
 the summary in Markdown, not JSON, under 500 words. Open with the most decision-relevant statement,
 before the first heading. If most of the final positions rest on guessing, say so there.
 

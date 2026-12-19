@@ -581,7 +581,10 @@ class AskFlowTest(unittest.TestCase):
 
         phases = [(item["phase"], item["member"]) for item in self.sessions]
         self.assertEqual(phases[0], ("frame", "p1"))
-        self.assertEqual(phases[-1], ("summary", "p1"))
+        self.assertEqual(phases[-1], ("summary", "p2"))
+        summary = self.sessions[-1]["files"]
+        for name in ("final/P1.json", "positions/P1/claims.json", "positions/P3/checks.json"):
+            self.assertIn(name, summary)
         for item in self.sessions:
             for spec in self.PANEL:
                 self.assertNotIn(spec.partition(":")[2], item["text"])

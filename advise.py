@@ -828,6 +828,33 @@ class Flow:
                 return list(self.PHASES[index:])
         return []
 
+    def claim_files(self) -> list[Path]:
+        """The claims files this directory checks."""
+        return [self.dir / "claims.json"]
+
+    def remember_context(self) -> None:
+        """Record the context directory, relative to the repository, for a later check."""
+        if self.context:
+            self.save_progress(context=os.path.relpath(self.context, ROOT))
+
+    def recall_context(self) -> None:
+        """Use the recorded context when none was given, and stop if a check needs one."""
+        recorded = self.progress().get("context")
+        if not self.context and recorded:
+            self.context = (ROOT / recorded).resolve()
+            if not self.context.is_dir():
+                raise AdviseError(f"the recorded context {recorded} does not exist: pass --context")
+            print(f"check: using the recorded context {recorded}")
+        if self.context:
+            return
+        for path in self.claim_files():
+            for claim in cc.load_claims(path):
+                if (claim.get("source") or {}).get("type") == "file" or claim.get("check"):
+                    raise AdviseError(
+                        f"{claim['id']} in {path.relative_to(self.dir)} needs the context directory "
+                        "it was checked with: pass --context"
+                    )
+
     def commit(self, label: str) -> None:
         if not self.args.no_commit:
             commit(ROOT, self.dir, commit_title(label, self.name))
@@ -837,6 +864,7 @@ class Flow:
         pending = self.pending()
         if not pending:
             return
+        self.remember_context()
         recorded = set(self.completed())
         # Partial work is kept only when no phase from here on was ever recorded as complete.
         resume = not recorded.intersection(pending)
@@ -954,6 +982,7 @@ class Run(Flow):
 
     def check_again(self) -> None:
         """Check the evidence on request, and bring a finished advisory up to date."""
+        self.recall_context()
         self.check()
         if "finish" in self.completed() and self._has("ADVICE.md"):
             (self.dir / "ADVICE.md").write_text(render(self.dir), encoding="utf-8")
@@ -1209,6 +1238,9 @@ class Ask(Flow):
             ]
         return [self.dir / {"frame": "frame.json", "summary": "summary.md", "result": "RESULT.md"}[phase]]
 
+    def claim_files(self) -> list[Path]:
+        return [self.dir / member.name / "claims.json" for member in self.panel]
+
     @staticmethod
     def label(member: Participant) -> str:
         return member.name.upper()
@@ -1336,6 +1368,7 @@ class Ask(Flow):
 
     def check_again(self) -> None:
         """Check the evidence on request, and bring a finished result up to date."""
+        self.recall_context()
         self.check()
         if "result" in self.completed() and (self.dir / "RESULT.md").is_file():
             (self.dir / "RESULT.md").write_text(self.render(), encoding="utf-8")

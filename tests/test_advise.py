@@ -309,6 +309,23 @@ class ProgressTest(TopicTest):
             flow.all()
         self.assertEqual(seen, [[]])
 
+    def test_a_recheck_uses_the_recorded_context_or_stops(self):
+        context = self.root / "context"
+        context.mkdir()
+        claim = {"id": "C1", "text": "x", "confidence": "Likely", "load_bearing": True}
+        claim["source"] = {"type": "file", "location": "a.txt", "date": "undated", "quote": "q" * 20}
+        advise.write_json(self.topic / "claims.json", {"claims": [claim]})
+        flow = self.run_for()
+        with mock.patch.object(advise, "ROOT", self.root), mock.patch("builtins.print"):
+            with self.assertRaisesRegex(advise.AdviseError, "pass --context"):
+                flow.recall_context()
+            flow.context = context
+            flow.remember_context()
+            self.assertEqual(flow.progress()["context"], "context")
+            later = self.run_for()
+            later.recall_context()
+        self.assertEqual(later.context, context.resolve())
+
     def test_check_brings_a_finished_advisory_up_to_date(self):
         self.respond("accept")
         (self.topic / "ADVICE.md").write_text("stale")

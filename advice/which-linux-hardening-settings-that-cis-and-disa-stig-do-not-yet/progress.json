@@ -2,6 +2,7 @@
   "context": "../ansible-collection-hardening",
   "completed": [
     "frame",
-    "independent"
+    "independent",
+    "check"
   ]
 }

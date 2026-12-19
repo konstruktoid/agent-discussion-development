@@ -1,0 +1,90 @@
+{
+  "claims_sha256": "3b95a60c61f6fc89c207255dfeca7d9dc8dc0527e3791c10a4a03e4024cb40ba",
+  "results": {
+    "C1": {
+      "evidence": "quote-found",
+      "command": {
+        "status": "none"
+      },
+      "saved_as": "sources/a4ff104d0bec.txt"
+    },
+    "C2": {
+      "evidence": "quote-found",
+      "command": {
+        "status": "none"
+      },
+      "saved_as": "sources/a4ff104d0bec.txt"
+    },
+    "C3": {
+      "evidence": "quote-found",
+      "command": {
+        "status": "none"
+      },
+      "saved_as": "sources/d7131b256cbf.txt"
+    },
+    "C4": {
+      "evidence": "unsourced",
+      "command": {
+        "status": "passed",
+        "exit_code": 0,
+        "output": "absent\n"
+      }
+    },
+    "C5": {
+      "evidence": "quote-found",
+      "command": {
+        "status": "none"
+      },
+      "saved_as": "sources/79b625c2eb2f.txt"
+    },
+    "C6": {
+      "evidence": "quote-found",
+      "command": {
+        "status": "none"
+      },
+      "saved_as": "sources/79b625c2eb2f.txt"
+    },
+    "C7": {
+      "evidence": "quote-found",
+      "command": {
+        "status": "none"
+      },
+      "saved_as": "sources/806533fe2c79.txt"
+    },
+    "C8": {
+      "evidence": "quote-found",
+      "command": {
+        "status": "none"
+      },
+      "saved_as": "sources/806533fe2c79.txt"
+    },
+    "C9": {
+      "evidence": "quote-found",
+      "command": {
+        "status": "none"
+      },
+      "saved_as": "sources/778deda489a5.txt"
+    },
+    "C10": {
+      "evidence": "quote-found",
+      "command": {
+        "status": "none"
+      },
+      "saved_as": "sources/717231ebfa5e.txt"
+    },
+    "C11": {
+      "evidence": "quote-found",
+      "command": {
+        "status": "none"
+      },
+      "saved_as": "sources/823624370b5e.txt"
+    },
+    "C12": {
+      "evidence": "quote-too-short",
+      "command": {
+        "status": "none"
+      },
+      "saved_as": "sources/a2b4c6eb3e7f.txt"
+    }
+  }
+}

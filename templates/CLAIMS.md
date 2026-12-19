@@ -41,5 +41,7 @@ structure.
 | `check.expect` | Text the output must contain. The command must also exit 0. |
 
 A claim with neither `source` nor `check` must be `Unsourced`. Prefer `check` whenever a command can
-settle the claim. A person approves each command before it runs, so write one that a reader can
-judge at a glance and that changes nothing outside a container or a temporary directory.
+settle the claim, and above all for a load-bearing claim marked `Likely` or `Guessing`: that is the
+claim the reader most needs a way to verify. A person approves each command before it runs, so write
+one that a reader can judge at a glance and that changes nothing outside a container or a temporary
+directory.

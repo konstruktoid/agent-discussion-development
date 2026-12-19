@@ -30,9 +30,10 @@ In this order:
 4. **A rejected option** whose stated reason would also reject the recommendation.
 5. **A cost or an irreversible step** the advice does not mention.
 
-Do not report what `checks.json` already reports, wording, or an objection that would leave the
-recommendation unchanged. Precision matters more than coverage: report at most five findings, and
-an empty list when nothing meets the bar.
+Agreement between the draft and its sources' authors, or among sources that copy each other, is not
+evidence. Do not report what `checks.json` already reports, wording, or an objection that would
+leave the recommendation unchanged. Precision matters more than coverage: report at most five
+findings, and an empty list when nothing meets the bar.
 
 ## Findings
 

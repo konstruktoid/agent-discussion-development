@@ -11,6 +11,8 @@ Read `CRITERIA.md`. Write two files in the working directory, and no others:
 
 Rules:
 
+- If the criteria rest on a wrong premise or miss something that changes the decision, open the
+  Recommendation with that.
 - Make one recommendation. A survey of options with no choice is a failed draft. If the evidence
   does not support a choice, recommend the cheapest action that would settle it.
 - Address every pass criterion, and say which one the advice does not meet.

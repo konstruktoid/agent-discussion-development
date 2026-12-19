@@ -22,7 +22,7 @@ Each interface must already be signed in. The script does not handle credentials
 | `ask "QUESTION" --with I:M --with I:M` | Runs every phase of the question that has not completed, then writes `RESULT.md`. |
 | `new TOPIC` | Creates `advice/TOPIC/CRITERIA.md`. |
 | `run TOPIC` | Runs every phase that has not completed, then writes `ADVICE.md`. |
-| `check TOPIC` | Fetches the sources again and repeats the checks, for a topic or a question's directory. No model is involved. A finished `ADVICE.md` or `RESULT.md` is rewritten with the new results. |
+| `check TOPIC` | Fetches the sources again and repeats the checks, for a topic or a question's directory. No model is involved. Without `--context` it uses the one recorded by the run, and it stops before rewriting anything when a check needs a context and none is known. A finished `ADVICE.md` or `RESULT.md` is rewritten with the new results. |
 | `decide TOPIC applied\|rejected\|deferred` | Appends to `advice/DECISIONS.tsv`. `applied` requires `--url`. `--recheck` is always required. |
 | `report` | Totals the decisions and lists the topics whose recheck date has passed. |
 
@@ -30,7 +30,7 @@ Each interface must already be signed in. The script does not handle credentials
 |-----------------|---------|
 | `--with INTERFACE:MODEL` | A panel member. 2 to 4, all different. The first also writes the frame, and the second the summary. `auto` is refused. |
 | `--output forecast\|suggestion\|both` | Default `both`. |
-| `--context DIR` | Readable by every model. It must not contain `advice/`, or the models could read each other's positions. |
+| `--context DIR` | Readable by every model. It must not contain `advice/` or lie inside this question's directory, or the models could read each other's positions. |
 | `--max-lookups N`, `--max-usd N`, `--no-commit` | As for `run`. `--max-usd` applies to each Claude Code session; Copilot sessions have no enforced limit. |
 
 The frame is shown in the terminal. Type `a` to accept it, `e` to edit `frame.json` in `$VISUAL` or
@@ -48,7 +48,9 @@ The frame is shown in the terminal. Type `a` to accept it, `e` to edit `frame.js
 A stopped run continues when repeated. A phase counts as complete only after the script has
 validated its output and recorded it in `progress.json`, so a file left by a failed session is not
 taken as done. To redo a phase, delete one of its outputs: that phase reruns, and every later phase
-reruns from scratch, because it depended on the old output. `run` checks the evidence twice and asks
+reruns from scratch, because it depended on the old output. Before rerunning, the later phases are
+removed from `progress.json`, so a redo that fails does not look complete. A fresh clone lacks the
+saved sources, which are not committed, so the evidence check runs again there. `run` checks the evidence twice and asks
 about each command both times, because the claims can change in between.
 
 ## Permissions
@@ -60,7 +62,8 @@ about each command both times, because the claims can change in between.
 | Panel member, frame and research | Search and fetch the web, read a temporary copy of the question and frame, read the context directory | Run commands, write files, see another member's work |
 | Panel member, disprove, reply, and summary | Read a temporary copy of the positions, checks, and sources, read the context directory | Run commands, use the web, write files |
 
-Panel members reply with JSON, and the script writes their files after validating them. For Copilot
+Panel members reply with JSON, except for the summary, and the script writes their files after
+validating them. For Copilot
 research, web search is served by the built-in GitHub MCP server, so that server stays on and the
 other built-in server, `githubiq`, is turned off. Only `view`, `grep`, `glob`, `web_search`, and
 `web_fetch` are available to the model; the server's GitHub tools are not, and the shell is denied.
@@ -106,7 +109,7 @@ In `advice/TOPIC/`:
 | `review-a.json`, `review-b.json`, `rebuttal-a.json`, `rebuttal-b.json` | Script, from the reply | Yes |
 | `ADVICE.md` | Script | Yes |
 | `state.tsv` | Script, one row per session, including failed ones | Yes |
-| `progress.json` | Script, the phases that completed | Yes |
+| `progress.json` | Script, the phases that completed and the context directory, relative to the repository | Yes |
 | `.logs/` | Script. Full transcripts, mode 0700. | No |
 
 A commit covers the topic directory only, so other staged work is not included.

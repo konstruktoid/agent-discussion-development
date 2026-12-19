@@ -11,7 +11,7 @@ reviewers have read blind.
 
 ```bash
 ./advise.py ask "What is the future of Linux security?" \
-  --with claude:opus --with copilot:MODEL --with copilot:MODEL \
+  --with claude:opus --with copilot:MODEL_A --with copilot:MODEL_B \
   --context ../ansible-collection-hardening
 ```
 
@@ -27,7 +27,7 @@ reviewers have read blind.
 
 | Option | Meaning |
 |--------|---------|
-| `--with INTERFACE:MODEL` | A panel member: `claude:MODEL` or `copilot:MODEL`. Give 2 to 4 different models. Three from different families are recommended, and the script warns otherwise. |
+| `--with INTERFACE:MODEL` | A panel member: `claude:MODEL` or `copilot:MODEL`. Give 2 to 4 different models; `MODEL_A` and `MODEL_B` in the example must differ. Three from different families are recommended, and the script warns otherwise. |
 | `--output forecast\|suggestion\|both` | What the result holds. Default `both`. `suggestion` has no predictions. |
 | `--context DIR` | A directory the question is about. Every model can read it. |
 
@@ -74,7 +74,7 @@ models; none measures open-ended suggestions.
 |--------|--------|
 | Research alone before seeing any other position | After misleading early signals, agents that shared a message board believed the wrong answer more often than agents working alone: 69 against 32 per cent for Sonnet 5.5 ([Anthropic, 2026-12-09](https://www.anthropic.com/research/multi-agent-governance)). `ask` collects each position and its probabilities before anyone sees another, and reports both sets, so the effect of the disprove pass is visible rather than assumed. |
 | One disprove pass, evidence only, no discussion | Agreement between models is not evidence, so the models do not converse: each tries to disprove every load-bearing claim of the others, and the script reports what the evidence check says about each disproof. More debate rounds raise agreement without reliably raising accuracy ([arXiv:2612.20577](https://arxiv.org/abs/2612.20577), 2026-12-13). Free-form critique scored below a single reviewer, and critique that had to cite evidence scored above it ([arXiv:2608.18167](https://arxiv.org/abs/2608.18167)). |
-| Different models, separate research, one exchange | On 202 resolved binary questions, groups of different models with shared information that reviewed each other's forecasts before updating reduced log loss by 0.020, about 4 per cent (p = 0.017); three instances of the same model gained nothing ([Schneider and Schramm, arXiv:2512.22625](https://arxiv.org/abs/2512.22625), 2025-12-27, two authors). On 250 binary questions from prediction markets, removing differences in the agents' evidence eliminated most of the gain from deliberation, and agents given identical evidence herded ([Li et al., arXiv:2607.01661](https://arxiv.org/abs/2607.01661), v2 2026-12-02). Both score yes-or-no forecasts only. |
+| Different models, separate research, one exchange | On 202 resolved binary questions, groups of three different models (GPT-5, Claude Sonnet 4.5, Gemini Pro 2.5) that saw each other's forecasts and reasoning before updating lowered mean log loss from 0.501 to 0.481 when all held the same information (p = 0.017); with distributed information the gain was similar (0.475 to 0.453) but not significant (p = 0.18), and groups of three instances of one model gained nothing ([Schneider and Schramm, arXiv:2512.22625](https://arxiv.org/abs/2512.22625), Table 1). On 250 binary questions from prediction markets, agents with partly private evidence that exchanged arguments but not numbers scored a Brier of 0.1647, against 0.1815 when every agent held all the evidence, and agents given identical evidence herded ([Li et al., arXiv:2607.01661](https://arxiv.org/abs/2607.01661) v2, Tables 1 and 2). Both score yes-or-no forecasts only. |
 | Models from different families | One same-model review and one cross-model review matched 56.7 per cent of planted errors, against 42.7 per cent for two same-model reviews ([Song, arXiv:2610.01471](https://arxiv.org/abs/2610.01471), single author, not peer reviewed). |
 | Claims read against the full source | Across 14 models most links worked, but frontier models' cited facts matched the source in 39 to 77 per cent of cases ([arXiv:2605.06635](https://arxiv.org/abs/2605.06635)). A quote check alone finds the rarer failure. |
 | Commands before opinions | Given the results of official tests, five of six reviewers improved on both missed defects and false alarms. Generated tests helped less ([arXiv:2610.01023](https://arxiv.org/abs/2610.01023)). |

@@ -756,6 +756,67 @@ class SummaryTest(unittest.TestCase):
             self.assertEqual(sent["claim-status.json"], {})
 
 
+class DeferralTest(unittest.TestCase):
+    SUBS = ["a?", "b?", "c?"]
+
+    def test_a_frame_defers_its_predictions_with_a_reason_or_gives_them(self):
+        deferred = {"sub_questions": self.SUBS, "predictions_deferred": " candidates unknown "}
+        frame = advise.validate_frame(deferred, True)
+        self.assertEqual((frame["predictions"], frame["predictions_deferred"]), ([], "candidates unknown"))
+        for bad in (
+            deferred | {"predictions": [prediction(n) for n in range(5)]},
+            deferred | {"predictions_deferred": ["x"]},
+        ):
+            with self.subTest(bad=bad), self.assertRaises(advise.AdviseError):
+                advise.validate_frame(bad, True)
+        with self.assertRaises(advise.AdviseError):
+            advise.validate_frame(deferred, False)
+        with self.assertRaises(advise.AdviseError):
+            advise.validate_frame({"sub_questions": self.SUBS}, True)
+
+    def test_predictions_written_later_are_checked_like_the_frames(self):
+        raw = [prediction(n) for n in range(5)]
+        self.assertEqual([item["id"] for item in advise.validate_predictions(raw)], ["F1", "F2", "F3", "F4", "F5"])
+        with self.assertRaises(advise.AdviseError):
+            advise.validate_predictions(raw[:2])
+        with self.assertRaises(advise.AdviseError):
+            advise.validate_predictions([*raw[:4], prediction(4) | {"date": "2001-01-01"}], dt.date(2026, 12, 19))
+        with tempfile.TemporaryDirectory() as temporary, mock.patch("sys.stdin") as stdin, mock.patch("builtins.print"):
+            path = Path(temporary) / "predictions.json"
+            advise.write_json(path, {"predictions": raw})
+            stdin.isatty.return_value = False
+            with self.assertRaisesRegex(advise.AdviseError, "predictions needs a person"):
+                advise.accept_predictions(path)
+
+    def test_an_estimate_that_fails_validation_writes_nothing(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            folder = Path(temporary) / "p1"
+            folder.mkdir()
+            old = {"id": "C1", "text": "x", "confidence": "Unsourced", "load_bearing": True}
+            advise.write_json(folder / "claims.json", {"claims": [old]})
+            advise.write_json(folder / "initial.json", {"probabilities": {}})
+            rate = {
+                "id": "C2", "text": "Rain fell on 3 of 10 days.", "confidence": "Likely", "load_bearing": False,
+                "source": {"type": "url", "location": "https://example.com", "date": "undated",
+                           "quote": "Rain fell on 3 of 10 days"},
+            }  # fmt: skip
+            good = {"claims": [rate], "probabilities": {"F1": 0.2}, "base_rates": {"F1": {"rate": 0.3, "claim": "C2"}}}
+            for bad in (
+                good | {"base_rates": {"F1": {"rate": 0.3, "claim": "C1"}}},
+                good | {"claims": [old]},
+                good | {"claims": "C2"},
+                good | {"probabilities": {}},
+            ):
+                with self.subTest(bad=bad), self.assertRaises((advise.AdviseError, advise.cc.ClaimError)):
+                    advise.Ask._accept_estimate(bad, folder, ["F1"])
+                self.assertEqual(len(advise.cc.load_claims(folder / "claims.json")), 1)
+                self.assertFalse((folder / "estimate.json").exists())
+            advise.Ask._accept_estimate(good, folder, ["F1"])
+            self.assertEqual(len(advise.cc.load_claims(folder / "claims.json")), 2)
+            self.assertEqual(advise.read_json(folder / "initial.json")["probabilities"], {"F1": 0.2})
+            self.assertTrue((folder / "estimate.json").is_file())
+
+
 class SettingsTest(unittest.TestCase):
     BENCHMARKS = ["CIS", "DISA STIG"]
     CLAIMS = {
@@ -1033,6 +1094,7 @@ class AskFlowTest(unittest.TestCase):
     """Run every phase with replies supplied by the test instead of agents."""
 
     PANEL = ["claude:opus", "copilot:gpt-6", "copilot:gemini-3"]
+    DEFERRED = False
 
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
@@ -1057,15 +1119,24 @@ class AskFlowTest(unittest.TestCase):
                        "quote": "Rain fell on 3 of 10 comparable days"},
         }  # fmt: skip
         number = int(member.name[1:])
+        figures = {
+            "probabilities": dict.fromkeys(IDS, number / 10),
+            "base_rates": {key: {"rate": number / 20, "claim": "C2"} for key in IDS},
+            "resolved": {"F2": {"answer": "no", "claim": "C2"}} if number == 1 else {},
+        }
+        position = f"## Answers\n\nPosition {number} [C1]."
+        later = {"predictions": [prediction(n) for n in range(5)]}
+        if self.DEFERRED:
+            frame = FRAME | {"predictions": [], "predictions_deferred": "the candidates are not known yet"}
+            independent = {"position": position, "claims": [claim]}
+        else:
+            frame = FRAME
+            independent = {"position": position, "claims": [claim, rate], **figures}
         data = {
-            "frame": FRAME,
-            "independent": {
-                "position": f"## Answers\n\nPosition {number} [C1].",
-                "claims": [claim, rate],
-                "probabilities": dict.fromkeys(IDS, number / 10),
-                "base_rates": {key: {"rate": number / 20, "claim": "C2"} for key in IDS},
-                "resolved": {"F2": {"answer": "no", "claim": "C2"}} if number == 1 else {},
-            },
+            "frame": frame,
+            "independent": independent,
+            "predictions": later,
+            "estimate": {"claims": [rate], **figures},
             "disprove": {
                 "challenges": [
                     {"claim": f"P{other}:C1", "verdict": "disproved", "because": "Too broad.",
@@ -1167,6 +1238,35 @@ class AskFlowTest(unittest.TestCase):
             with self.assertRaisesRegex(advise.AdviseError, "repeat those"):
                 advise.start_ask(other)
 
+
+
+class DeferredFlowTest(AskFlowTest):
+    """The frame leaves the predictions out, so they are written after the positions."""
+
+    DEFERRED = True
+
+    def test_predictions_follow_the_positions_and_each_model_estimates_alone(self):
+        self.test_every_phase()
+        phases = [(item["phase"], item["member"]) for item in self.sessions]
+        self.assertEqual(
+            [name for name, _ in phases],
+            ["frame", *["independent"] * 3, "predictions", *["estimate"] * 3, *["disprove"] * 3,
+             *["reply"] * 3, "summary"],
+        )  # fmt: skip
+        independent = [item for item in self.sessions if item["phase"] == "independent"]
+        for item in independent:
+            self.assertNotIn("Will thing 0 happen?", item["text"])
+        predictions = next(item for item in self.sessions if item["phase"] == "predictions")
+        self.assertEqual(phases[4], ("predictions", "p1"))
+        for label in ("P1", "P2", "P3"):
+            self.assertIn(f"positions/{label}/position.md", predictions["files"])
+            self.assertIn(f"positions/{label}/claims.json", predictions["files"])
+        for item in (item for item in self.sessions if item["phase"] == "estimate"):
+            self.assertEqual(item["files"], ["QUESTION.md", "claims.json", "frame.json", "position.md"])
+            self.assertTrue(any(tool in " ".join(item["command"]) for tool in ("web_search", "WebSearch")))
+        result = (self.advice / "will-it-rain" / "RESULT.md").read_text()
+        self.assertIn("Will thing 0 happen?", result)
+        self.assertIn("base 0.05 (P1:C2), 0.10 to 0.40", result)
 
 class CommitTest(unittest.TestCase):
     def test_other_staged_work_is_left_alone(self):

@@ -446,6 +446,27 @@ def _is_probability(value: Any) -> bool:
     )
 
 
+def validate_predictions(raw: Any, today: dt.date | None = None) -> list[dict[str, str]]:
+    """Check a list of predictions and number them."""
+    low, high = PREDICTIONS
+    if not isinstance(raw, list) or not low <= len(raw) <= high:
+        raise AdviseError(f"predictions must be a list of {low} to {high}")
+    predictions = []
+    for number, item in enumerate(raw, 1):
+        label = f"F{number}"
+        fields = _texts(
+            item, ("question", "date", "resolution_source", "comparison_class"), label
+        )
+        try:
+            date = dt.date.fromisoformat(fields["date"])
+        except ValueError as error:
+            raise AdviseError(f"{label} date must be YYYY-MM-DD") from error
+        if today and date <= today:
+            raise AdviseError(f"{label} resolves on {date}, which is not in the future")
+        predictions.append({"id": label, **fields})
+    return predictions
+
+
 def validate_frame(
     data: Any, forecast: bool, today: dt.date | None = None
 ) -> dict[str, Any]:
@@ -470,33 +491,25 @@ def validate_frame(
         or not all(isinstance(item, str) and item.strip() for item in named)
     ):
         raise AdviseError("benchmarks must be a list of up to 6 non-empty strings, empty if the question names none")
+    deferred = data.get("predictions_deferred") or ""
+    if not isinstance(deferred, str):
+        raise AdviseError("predictions_deferred must be a string, empty if the predictions are given here")
     head = {
         "premise": premise.strip(),
         "sub_questions": [item.strip() for item in subs],
         "benchmarks": list(dict.fromkeys(item.strip() for item in named)),
+        "predictions_deferred": deferred.strip(),
     }
     raw = data.get("predictions") or []
     if not forecast:
-        if raw:
+        if raw or head["predictions_deferred"]:
             raise AdviseError("predictions belong only to --output forecast or both")
         return head | {"predictions": []}
-    low, high = PREDICTIONS
-    if not isinstance(raw, list) or not low <= len(raw) <= high:
-        raise AdviseError(f"predictions must be a list of {low} to {high}")
-    predictions = []
-    for number, item in enumerate(raw, 1):
-        label = f"F{number}"
-        fields = _texts(
-            item, ("question", "date", "resolution_source", "comparison_class"), label
-        )
-        try:
-            date = dt.date.fromisoformat(fields["date"])
-        except ValueError as error:
-            raise AdviseError(f"{label} date must be YYYY-MM-DD") from error
-        if today and date <= today:
-            raise AdviseError(f"{label} resolves on {date}, which is not in the future")
-        predictions.append({"id": label, **fields})
-    return head | {"predictions": predictions}
+    if head["predictions_deferred"]:
+        if raw:
+            raise AdviseError("give predictions or predictions_deferred, not both")
+        return head | {"predictions": []}
+    return head | {"predictions": validate_predictions(raw, today)}
 
 
 COVERAGE = ("required", "not_required", "unknown")
@@ -1293,15 +1306,21 @@ def format_frame(frame: dict[str, Any]) -> str:
         lines.append(f"Benchmarks: {', '.join(frame['benchmarks'])}")
     lines.append("Sub-questions:")
     lines += [f"  {number}. {text}" for number, text in enumerate(frame["sub_questions"], 1)]
-    if frame["predictions"]:
-        lines.append("Predictions:")
-    for item in frame["predictions"]:
+    if frame.get("predictions_deferred"):
+        lines.append(f"Predictions: written after the positions, because {frame['predictions_deferred']}")
+    return "\n".join(lines + format_predictions(frame["predictions"]))
+
+
+def format_predictions(predictions: list[dict[str, Any]]) -> list[str]:
+    """Show predictions for a person to accept or edit."""
+    lines = ["Predictions:"] if predictions else []
+    for item in predictions:
         lines += [
             f"  {item['id']}. {item['question']}",
             f"      resolves {item['date']} by {item['resolution_source']}",
             f"      comparison class: {item['comparison_class']}",
         ]
-    return "\n".join(lines)
+    return lines
 
 
 def open_editor(path: Path) -> None:
@@ -1310,42 +1329,61 @@ def open_editor(path: Path) -> None:
     subprocess.run([*shlex.split(editor), str(path)], check=False)
 
 
-def accept_frame(path: Path, forecast: bool) -> None:
-    """Show the frame until a person accepts it. Without a terminal, stop."""
+def accept_file(path: Path, what: str, check: Callable[[Any], Any], show: Callable[[Any], str]) -> None:
+    """Show a file until a person accepts it. Without a terminal, stop."""
     while True:
         try:
-            frame = validate_frame(read_json(path), forecast, dt.date.today())
+            checked = check(read_json(path))
         except AdviseError as error:
-            frame = None
+            checked = None
             print(f"\n{path.name}: {error}")
         else:
-            write_json(path, frame)
-            print("\n" + format_frame(frame))
+            write_json(path, checked)
+            print("\n" + show(checked))
         if not sys.stdin.isatty():
             raise AdviseError(
-                f"the frame needs a person to accept it: edit {path} if needed, "
+                f"the {what} needs a person to accept it: edit {path} if needed, "
                 "then repeat the command in a terminal"
             )
         choice = input("Accept, edit, or quit? [a/e/q] ").strip().lower()
-        if choice == "a" and frame:
+        if choice == "a" and checked:
             return
         if choice == "e":
             open_editor(path)
         elif choice == "q":
-            raise AdviseError(f"the frame was not accepted; {path} is kept for next time")
+            raise AdviseError(f"the {what} was not accepted; {path} is kept for next time")
+
+
+def accept_frame(path: Path, forecast: bool) -> None:
+    """Show the frame until a person accepts it. Without a terminal, stop."""
+    accept_file(path, "frame", lambda data: validate_frame(data, forecast, dt.date.today()), format_frame)
+
+
+def accept_predictions(path: Path) -> None:
+    """Show the predictions written after the positions until a person accepts them."""
+    accept_file(
+        path, "predictions",
+        lambda data: {"predictions": validate_predictions(data.get("predictions") if isinstance(data, dict) else None,
+                                                          dt.date.today())},
+        lambda data: "\n".join(format_predictions(data["predictions"])),
+    )  # fmt: skip
 
 
 class Ask(Flow):
     """An open question: framed, answered alone, attacked once, answered once, and summarised."""
 
-    PHASES = ("frame", "independent", "check", "disprove", "reply", "summary", "result")
+    PHASES = (
+        "frame", "independent", "predictions", "estimate", "check", "disprove", "reply", "summary", "result"
+    )
     LABELS = {
         "frame": "accepted frame", "independent": "independent positions",
+        "predictions": "accepted predictions", "estimate": "estimates",
         "check": "evidence check", "disprove": "disproof", "reply": "replies", "summary": "summary",
         "result": "result",
     }  # fmt: skip
     MEMBER_FILES = {
         "independent": ("position.md", "claims.json", "initial.json"),
+        "estimate": ("estimate.json",),
         "check": ("checks.json",),
         "disprove": ("disproof.json",),
         "reply": ("final.json",),
@@ -1364,7 +1402,17 @@ class Ask(Flow):
         ]
         self.forecast = self.output in ("forecast", "both")
 
+    def deferred(self) -> bool:
+        """Whether the frame left the predictions to be written after the positions."""
+        return bool(self.forecast and read_json(self.dir / "frame.json").get("predictions_deferred"))
+
     def outputs(self, phase: str) -> list[Path]:
+        if phase in ("predictions", "estimate") and not (self.dir / "frame.json").is_file():
+            return []
+        if phase in ("predictions", "estimate") and not self.deferred():
+            return []
+        if phase == "predictions":
+            return [self.dir / "predictions.json"]
         if phase in self.MEMBER_FILES:
             found = [
                 self.dir / member.name / name
@@ -1384,16 +1432,22 @@ class Ask(Flow):
         return member.name.upper()
 
     def _frame(self) -> dict[str, Any]:
-        return validate_frame(read_json(self.dir / "frame.json"), self.forecast)
+        """The frame, with the predictions written after the positions when the frame left them out."""
+        frame = validate_frame(read_json(self.dir / "frame.json"), self.forecast)
+        path = self.dir / "predictions.json"
+        if frame["predictions_deferred"] and path.is_file():
+            frame["predictions"] = validate_predictions(read_json(path).get("predictions"))
+        return frame
 
     def _ids(self) -> list[str]:
         return [item["id"] for item in self._frame()["predictions"]]
 
     def _question_text(self) -> str:
         wanted = {
-            "forecast": "a forecast: a probability for each prediction in frame.json",
+            "forecast": "a forecast: a probability for each prediction in frame.json, once it lists them",
             "suggestion": "a suggestion: what the reader should do",
-            "both": "a forecast (a probability for each prediction in frame.json) and a suggestion",
+            "both": "a forecast (a probability for each prediction in frame.json, once it lists them) "
+                    "and a suggestion",
         }[self.output]
         return f"# Question\n\n{self.question}\n\n## Output\n\nThe reader wants {wanted}.\n"
 
@@ -1500,6 +1554,62 @@ class Ask(Flow):
         resolved = validate_resolved(data, ids, by_id, folder.name)
         settings = validate_settings(data, benchmarks or [], by_id, folder.name)
         return {"probabilities": probabilities, "base_rates": rates, "resolved": resolved, "settings": settings}
+
+    def predictions(self) -> None:
+        """When the frame left them out, have the first model write the predictions from the positions."""
+        if not self.deferred():
+            return
+        path = self.dir / "predictions.json"
+        if not path.is_file():
+            files: dict[str, Any] = {"frame.json": self._frame()}
+            for member in self.panel:
+                folder, label = self.dir / member.name, self.label(member)
+                files[f"positions/{label}/position.md"] = folder / "position.md"
+                files[f"positions/{label}/claims.json"] = folder / "claims.json"
+            found = self._reply(
+                self.panel[0], "predictions", self._task("Predictions", web=True), files, True, "predictions",
+                lambda data: validate_predictions(data.get("predictions"), dt.date.today()),
+            )  # fmt: skip
+            write_json(path, {"predictions": found})
+        accept_predictions(path)
+
+    def estimate(self) -> None:
+        """When the predictions came after the positions, have each model estimate them alone."""
+        if not self.deferred():
+            return
+        frame, ids = self._frame(), self._ids()
+        for member in self.panel:
+            folder = self.dir / member.name
+            if (folder / "estimate.json").is_file():
+                continue
+            files = {
+                "frame.json": frame, "position.md": folder / "position.md", "claims.json": folder / "claims.json",
+            }  # fmt: skip
+            task = self._task("Estimate", web=True, extra=f"Your own position is {self.label(member)}.")
+            self._reply(
+                member, "estimate", task, files, True, "probabilities",
+                lambda data, folder=folder: self._accept_estimate(data, folder, ids),
+            )  # fmt: skip
+
+    @staticmethod
+    def _accept_estimate(data: dict[str, Any], folder: Path, ids: list[str]) -> dict[str, Any]:
+        """Add the claims behind an estimate to the position, then record it. Nothing is written if it fails."""
+        added = data.get("claims") or []
+        if not isinstance(added, list):
+            raise AdviseError(f"{folder.name} claims must be a list of the new claims only, empty if none")
+        known = cc.load_claims(folder / "claims.json")
+        combined = [*known, *added]
+        raw = json.dumps({"claims": combined}).encode("utf-8")
+        by_id = {claim["id"]: claim for claim in cc._parse_claims(raw, "claims.json")}
+        result = {
+            "probabilities": validate_probabilities(data, ids, folder.name),
+            "base_rates": validate_base_rates(data, ids, by_id, folder.name),
+            "resolved": validate_resolved(data, ids, by_id, folder.name),
+        }
+        write_json(folder / "claims.json", {"claims": combined})
+        write_json(folder / "initial.json", read_json(folder / "initial.json") | result)
+        write_json(folder / "estimate.json", result)
+        return result
 
     def check(self) -> None:
         """Check every model's evidence without a model."""

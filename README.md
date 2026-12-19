@@ -19,6 +19,7 @@ reviewers have read blind.
 |------|---------|--------|
 | 1. Frame | The first model, with web access | `frame.json`: whether the question's premise holds, the benchmarks the question names, 3 to 5 sub-questions and, for a forecast, 5 to 10 yes-or-no predictions, each with a date, a resolution source, and a comparison class. You accept it or edit it. |
 | 2. Independent | Each model alone, with web access, no shell | `pN/position.md`, `pN/claims.json`, and `pN/initial.json` with a probability and the model's own base rate per prediction, the base rate backed by one of its claims that has a source or a command, or `none_found` with a reason, and any prediction it found already settled. When the frame names benchmarks, each setting a position proposes states per benchmark whether it is required, with a load-bearing, sourced claim and the edition checked. Every position has at least one load-bearing claim. No model sees another's work. |
+| 2b. Predictions and estimates | Only when the frame defers its predictions, because the candidates are not known until the models have researched | The first model writes `predictions.json` from the positions, with web access, and you accept or edit it. Each model then estimates alone, with web access: `pN/estimate.json` with its probabilities, base rates, and any new claims behind them. |
 | 3. Check | Script; each command runs in a sandbox without asking, or asks you if bubblewrap is not usable | `pN/checks.json` and the saved sources. |
 | 4. Disprove | Each model, once, no web access | `pN/disproof.json`: a verdict on every load-bearing claim of the other positions: `stands`; `disproved`, as "because, instead, the risk is" with evidence that the claim is false; or `unsupported`, when the cited source does not establish it, with the check that would settle it. An unsupported claim stays open and is never removed. Positions are labelled `P1`, `P2`, not by model. |
 | 5. Reply | Each model, once, with web access and no shell | `pN/final.json`: `concede` or `defend` with evidence for each disproof of its own claims, if any, then, after reading every position and disproof, the final position and probabilities, what changed its mind, and what it still disputes. |
@@ -34,7 +35,7 @@ reviewers have read blind.
 The directory is `advice/` plus the question in lower case with hyphens, for example
 `advice/what-is-the-future-of-linux-security/`. Repeat the same command to resume a stopped run.
 A run is one framing session, one research, one disprove, and one reply session per model, and one
-summary: 11 sessions for a panel of three. A reply that cannot be read as the expected JSON gets one request for a corrected reply,
+summary: 11 sessions for a panel of three, or 15 when the frame defers the predictions. A reply that cannot be read as the expected JSON gets one request for a corrected reply,
 without web access, before the run stops.
 
 Use `ask` when the question is open and no one answer can be checked yet. The checks still apply to

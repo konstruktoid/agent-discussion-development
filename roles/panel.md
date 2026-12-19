@@ -13,6 +13,7 @@ Read `QUESTION.md`. Propose how the question should be broken down:
 {
   "premise": "Empty, or what is wrong with the question or what it misses.",
   "benchmarks": ["CIS", "DISA STIG"],
+  "predictions_deferred": "Empty, or why the predictions cannot be written until the positions exist.",
   "sub_questions": ["What has to be true for X?", "..."],
   "predictions": [
     {
@@ -31,6 +32,10 @@ Read `QUESTION.md`. Propose how the question should be broken down:
   one in `benchmarks`, by the name a reader uses. Otherwise give an empty list.
 - Give 3 to 5 sub-questions. Each one, when answered, changes the forecast or the suggestion.
 - When the reader wants a forecast, give 5 to 10 predictions. Otherwise give an empty list.
+- The predictions must cover what the question asks, not a few items you happened to pick. If the
+  question asks which things, such as which settings, and you do not yet know the candidates, give an
+  empty `predictions` list and say why in `predictions_deferred`. The predictions are then written
+  from the positions, after the models have researched. Do not guess the candidates.
 - A prediction is a yes-or-no question with a date after today and a resolution source that a
   person without your context could check on that date. "Will security improve" cannot be resolved;
   "Will kernel.org list a 7.x release with Landlock ABI version 8 by 2027-06-30" can.
@@ -101,6 +106,46 @@ question separately and you will not see its work until the next section.
 - Copy quotes from the source. A quote reconstructed from a search result or a summary will fail
   the check. State a claim no more strongly than its source does.
 - Stop researching when your answer has stopped changing. The lookup limit is a ceiling.
+
+## Predictions
+
+You are called when `frame.json` has `predictions_deferred`. The working directory holds `frame.json`
+and, under `positions/`, each position's `position.md` and `claims.json`, labelled `P1`, `P2`.
+
+```json
+{"predictions": [{"question": "...", "date": "2027-12-31", "resolution_source": "...", "comparison_class": "..."}]}
+```
+
+- Write 5 to 10 predictions that cover the candidates the positions raise: each thing at least one
+  position proposes, and above all each thing the positions disagree about. Do not add your own.
+- Each is a yes-or-no question with a date after today, a resolution source a person could check on
+  that date, and a comparison class, as in the Frame section. Cite the publisher's own page, never
+  an unofficial copy of a licensed document.
+- Search each resolution source. If the event has already happened or can no longer happen, leave
+  the prediction out. A person reviews the predictions before anyone estimates them.
+
+## Estimate
+
+You are called when the predictions were written after the positions. The working directory holds
+`frame.json`, now with the predictions, and your own `position.md` and `claims.json`. You do not see
+another model's work.
+
+```json
+{
+  "claims": [],
+  "probabilities": {"F1": 0.35},
+  "base_rates": {"F1": {"rate": 0.2, "claim": "C9"}},
+  "resolved": {}
+}
+```
+
+- `claims` holds only the claims you add now, by the claims structure supplied with these
+  instructions. Number them after your last claim. A base rate needs one that counts how often
+  comparable cases happened, from a source.
+- `probabilities`, `base_rates` and `resolved` follow the Position section: one entry for each
+  prediction, a base rate cited to a claim with a source or a command or `none_found` with a reason,
+  and `resolved` for any prediction that has already happened.
+- Search the web. Stop when your estimate has stopped changing.
 
 ## Disprove
 

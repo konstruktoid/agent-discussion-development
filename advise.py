@@ -75,9 +75,14 @@ COPILOT_RESEARCH = COPILOT_READ + ",web_search,web_fetch"
 COPILOT_UNUSED_SERVER = "githubiq"
 
 OUTPUTS = ("forecast", "suggestion", "both")
-VERDICTS = {"disproved": ("because", "instead", "risk", "evidence"), "stands": ("reason",)}
+VERDICTS = {
+    "disproved": ("because", "instead", "risk", "evidence"),
+    "unsupported": ("because", "check"),
+    "stands": ("reason",),
+}
 ANSWERS = {"concede": ("reason",), "defend": ("reason", "evidence")}
 REFERENCE = re.compile(r"\b(P\d+):(C\d+)\b")
+URL_QUOTE = re.compile(r"(https?://[^\s\"“”<>]+?)\s*:?\s*(?:\"([^\"]+)\"|“([^”]+)”)")
 SAVED_SOURCE = re.compile(
     r"positions/(P\d+)/sources/([A-Za-z0-9][A-Za-z0-9._-]*)\s*:?\s*(?:\"([^\"]+)\"|“([^”]+)”)?"
 )
@@ -1501,7 +1506,7 @@ class Ask(Flow):
             for other in self.panel
             if other is not member
             for item in read_json(self.dir / other.name / "disproof.json")["challenges"]
-            if item["verdict"] == "disproved" and item["claim"].startswith(own)
+            if item["verdict"] in ("disproved", "unsupported") and item["claim"].startswith(own)
         ]
 
     def reply(self) -> None:
@@ -1518,10 +1523,10 @@ class Ask(Flow):
             expected = {item["claim"] for item in disproofs}
             answer = (
                 f"Answer each of: {', '.join(sorted(expected))}." if expected
-                else "No claim of yours was disproved; give an empty replies list."
+                else "No claim of yours was challenged; give an empty replies list."
             )
             task = self._task(
-                "Reply", web=False, extra=f"Your own position is {self.label(member)}. {answer}"
+                "Reply", web=True, extra=f"Your own position is {self.label(member)}. {answer}"
             )
 
             def accept(data: dict[str, Any], member=member, expected=expected) -> dict[str, Any]:
@@ -1529,7 +1534,7 @@ class Ask(Flow):
                 return {"replies": replies, **validate_final(data, ids, claims, member.name)}
 
             final = self._reply(
-                member, "reply", task, {**files, "disproofs.json": disproofs}, False, "replies", accept
+                member, "reply", task, {**files, "disproofs.json": disproofs}, True, "replies", accept
             )
             write_json(folder / "final.json", final)
 
@@ -1543,6 +1548,7 @@ class Ask(Flow):
                 files[f"positions/{label}/{name}"] = folder / name
         final = {m.name: read_json(self.dir / m.name / "final.json") for m in self.panel}
         files["saved-source-checks.json"] = {"checks": saved_source_checks(self.dir, self.panel, final)}
+        files["claim-status.json"] = claim_statuses(self.dir, self.panel, final)
         text = self._session(
             self.panel[1], "summary", self._task("Summary", web=False), files, web=False
         ).strip()
@@ -1565,7 +1571,8 @@ class Ask(Flow):
             (self.dir / "summary.md").read_text(encoding="utf-8").rstrip(), "",
         ]  # fmt: skip
         if frame["predictions"]:
-            lines += render_predictions(frame["predictions"], self.panel, self.specs, initial, final)
+            status = claim_statuses(self.dir, self.panel, final)
+            lines += render_predictions(frame["predictions"], self.panel, self.specs, initial, final, status)
         lines += render_disproof(self.dir, self.panel, final)
         lines += ["## Unresolved Disagreement", ""]
         for member, spec in zip(self.panel, self.specs):
@@ -1604,7 +1611,23 @@ def quoted_evidence(evidence: str, directory: Path) -> list[str]:
     for position, name, plain, curly in SAVED_SOURCE.findall(evidence):
         status = saved_source_status(directory, position, name, plain or curly)
         lines.append(f"  - positions/{position}/sources/{name} ({status})")
+    for url, plain, curly in URL_QUOTE.findall(evidence):
+        lines.append(f"  - {url} ({url_quote_status(url, plain or curly)})")
     return lines or ["  - No checked claim or saved source cited: model judgement."]
+
+
+_PAGES: dict[str, str | None] = {}
+
+
+def url_quote_status(url: str, quote: str) -> str:
+    """Fetch a page a model cited in its reply and look its quoted words up, as the evidence check does."""
+    if url not in _PAGES:
+        try:
+            _PAGES[url] = cc.fetch_url(url)
+        except cc.SourceError:
+            _PAGES[url] = None
+    text = _PAGES[url]
+    return "source-unreadable" if text is None else cc.quote_status(quote, text)
 
 
 def saved_source_status(directory: Path, position: str, name: str, quote: str) -> str:
@@ -1640,33 +1663,80 @@ def saved_source_checks(directory: Path, panel: list[Participant], final: dict[s
                     "kind": kind, "by": by, "about": claim, "source": f"positions/{position}/sources/{name}",
                     "quote": quote, "status": saved_source_status(directory, position, name, quote),
                 })  # fmt: skip
+            for url, plain, curly in URL_QUOTE.findall(evidence):
+                quote = plain or curly
+                found.append({
+                    "kind": kind, "by": by, "about": claim, "source": url, "quote": quote,
+                    "status": url_quote_status(url, quote),
+                })  # fmt: skip
+    return found
+
+
+def claim_statuses(
+    directory: Path, panel: list[Participant], final: dict[str, dict[str, Any]]
+) -> dict[str, dict[str, Any]]:
+    """What became of each attacked claim; a claim nobody attacked is absent.
+
+    withdrawn: disproved and its author conceded, so it carries no weight.
+    contested: disproved, and defended or not answered.
+    open: only found unsupported, so the claim keeps its weight and the check that would settle it is listed.
+    """
+    owner = {Ask.label(member): member.name for member in panel}
+    attacks: dict[str, list[dict[str, Any]]] = {}
+    for member in panel:
+        for item in read_json(directory / member.name / "disproof.json")["challenges"]:
+            if item["verdict"] != "stands":
+                attacks.setdefault(item["claim"], []).append({"by": Ask.label(member), **item})
+    found: dict[str, dict[str, Any]] = {}
+    for claim, items in attacks.items():
+        replies = final[owner[claim.split(":")[0]]]["replies"]
+        answer = next((reply["verdict"] for reply in replies if reply["claim"] == claim), None)
+        if any(item["verdict"] == "disproved" for item in items):
+            status = "withdrawn" if answer == "concede" else "contested"
+        else:
+            status = "open"
+        found[claim] = {
+            "status": status,
+            "reply": answer,
+            "disproved_by": [item["by"] for item in items if item["verdict"] == "disproved"],
+            "unsupported_by": [item["by"] for item in items if item["verdict"] == "unsupported"],
+            "checks_that_would_settle_it": [item["check"] for item in items if item["verdict"] == "unsupported"],
+        }
     return found
 
 
 def render_disproof(
     directory: Path, panel: list[Participant], final: dict[str, dict[str, Any]]
 ) -> list[str]:
-    """List every disproof and its reply, with the evidence each side quotes and what the check found."""
+    """List every challenge and its reply, with the evidence each side quotes and what the check found."""
     owner = {Ask.label(member): member.name for member in panel}
-    total = disproved = conceded = 0
+    total = disproved = unsupported = conceded = 0
     entries: list[str] = []
     for member in panel:
         for item in read_json(directory / member.name / "disproof.json")["challenges"]:
             total += 1
-            if item["verdict"] != "disproved":
+            if item["verdict"] == "stands":
                 continue
-            disproved += 1
             replies = final[owner[item["claim"].split(":")[0]]]["replies"]
             answer = next((reply for reply in replies if reply["claim"] == item["claim"]), None)
-            conceded += bool(answer and answer["verdict"] == "concede")
-            entries += [
-                f"### {item['claim']}, disproved by {Ask.label(member)}", "",
-                f"- **Because:** {_cell(item['because'])}",
-                f"- **Instead:** {_cell(item['instead'])}",
-                f"- **Risk:** {_cell(item['risk'])}",
-                f"- **Evidence:** {_cell(item['evidence'])}",
-                *quoted_evidence(item["evidence"], directory),
-            ]  # fmt: skip
+            if item["verdict"] == "disproved":
+                disproved += 1
+                conceded += bool(answer and answer["verdict"] == "concede")
+                entries += [
+                    f"### {item['claim']}, disproved by {Ask.label(member)}", "",
+                    f"- **Because:** {_cell(item['because'])}",
+                    f"- **Instead:** {_cell(item['instead'])}",
+                    f"- **Risk:** {_cell(item['risk'])}",
+                    f"- **Evidence:** {_cell(item['evidence'])}",
+                    *quoted_evidence(item["evidence"], directory),
+                ]  # fmt: skip
+            else:
+                unsupported += 1
+                entries += [
+                    f"### {item['claim']}, unsupported per {Ask.label(member)}", "",
+                    f"- **Because:** {_cell(item['because'])}",
+                    f"- **Check that would settle it:** {_cell(item['check'])}",
+                ]  # fmt: skip
             if answer is None:
                 entries.append("- **Reply:** none")
             else:
@@ -1680,8 +1750,10 @@ def render_disproof(
     return [
         "## Disproof", "",
         f"{disproved} of {total} attempts to disprove a load-bearing claim succeeded in the attacker's view; "
-        f"the claim's author conceded {conceded}. Each piece of evidence is shown with what the evidence check "
-        "found; agreement between models is not evidence.",
+        f"the claim's author conceded {conceded}. {unsupported} found only that the cited source does not "
+        "establish the claim: such a claim stays open, and the check that would settle it is listed. "
+        "Each piece of evidence is shown with what the evidence check found; agreement between models is "
+        "not evidence.",
         "", *entries,
     ]  # fmt: skip
 
@@ -1691,9 +1763,12 @@ def _spread(values: list[float]) -> str:
 
 
 def settlement_reports(
-    key: str, panel: list[Participant], initial: dict[str, dict[str, Any]], final: dict[str, dict[str, Any]]
+    key: str, panel: list[Participant], initial: dict[str, dict[str, Any]], status: dict[str, dict[str, Any]]
 ) -> tuple[list[str], list[str]]:
-    """Split the models' reports that a prediction is settled into standing and withdrawn ones."""
+    """Split the models' reports that a prediction is settled into standing and withdrawn ones.
+
+    A report is withdrawn only when its cited claim was disproved and its author conceded.
+    """
     standing, withdrawn = [], []
     for member in panel:
         flag = (initial[member.name].get("resolved") or {}).get(key)
@@ -1701,11 +1776,7 @@ def settlement_reports(
             continue
         cited = f"{Ask.label(member)}:{flag['claim']}"
         text = f"{flag['answer']} per {cited}"
-        conceded = any(
-            reply["claim"] == cited and reply["verdict"] == "concede"
-            for reply in final[member.name].get("replies", [])
-        )
-        (withdrawn if conceded else standing).append(text)
+        (withdrawn if status.get(cited, {}).get("status") == "withdrawn" else standing).append(text)
     return standing, withdrawn
 
 
@@ -1715,6 +1786,7 @@ def render_predictions(
     specs: list[str],
     initial: dict[str, dict[str, Any]],
     final: dict[str, dict[str, Any]],
+    status: dict[str, dict[str, Any]] | None = None,
 ) -> list[str]:
     """Tabulate each prediction: base rates, and probabilities before and after the disprove pass."""
     lines = [
@@ -1728,7 +1800,7 @@ def render_predictions(
     withdrawn_notes = []
     for item in predictions:
         key = item["id"]
-        standing, withdrawn = settlement_reports(key, panel, initial, final)
+        standing, withdrawn = settlement_reports(key, panel, initial, status or {})
         withdrawn_notes += [f"- **{key}:** {text}, which its model conceded." for text in withdrawn]
         if standing:
             base, before, after = "no median", "settled: " + "; ".join(standing), "no median"

@@ -646,16 +646,16 @@ class PositionTest(unittest.TestCase):
             "p2": {"base_rates": {"F1": base}, "probabilities": {"F1": 0.9}, "resolved": {}},
         }  # fmt: skip
         final = {m.name: {"probabilities": initial[m.name]["probabilities"], "replies": []} for m in panel}
-        text = "\n".join(advise.render_predictions([prediction], panel, ["a", "b"], initial, final))
-        self.assertIn("| no median | settled: yes per P1:C2 | no median |", text)
-        self.assertNotIn("withdrawn", text)
-        final["p1"]["replies"] = [{"claim": "P1:C2", "verdict": "concede", "reason": "Fair."}]
-        text = "\n".join(advise.render_predictions([prediction], panel, ["a", "b"], initial, final))
+        def table(status):
+            return "\n".join(advise.render_predictions([prediction], panel, ["a", "b"], initial, final, status))
+
+        self.assertIn("| no median | settled: yes per P1:C2 | no median |", table({}))
+        self.assertNotIn("withdrawn", table({}))
+        text = table({"P1:C2": {"status": "withdrawn"}})
         self.assertIn("| 0.20 (0.20 to 0.20) | 0.50 (0.10 to 0.90) | 0.50 (0.10 to 0.90) |", text)
         self.assertIn("- **F1:** yes per P1:C2, which its model conceded.", text)
-        final["p1"]["replies"] = [{"claim": "P1:C2", "verdict": "defend", "reason": "No.", "evidence": "P1:C1"}]
-        text = "\n".join(advise.render_predictions([prediction], panel, ["a", "b"], initial, final))
-        self.assertIn("settled: yes per P1:C2", text)
+        self.assertIn("settled: yes per P1:C2", table({"P1:C2": {"status": "contested"}}))
+        self.assertIn("settled: yes per P1:C2", table({"P1:C2": {"status": "open"}}))
 
     def test_none_found_stays_out_of_the_median(self):
         panel = [advise.Participant("p1", "claude", "opus"), advise.Participant("p2", "copilot", "gpt-6"),
@@ -738,6 +738,77 @@ class SummaryTest(unittest.TestCase):
                 with self.assertRaisesRegex(advise.AdviseError, "must be Markdown"):
                     ask.summary()
             self.assertFalse((Path(temporary) / "summary.md").exists())
+
+
+class UnsupportedTest(unittest.TestCase):
+    CLAIMS = {"P1": {"C1"}, "P2": {"C1", "C2"}}
+
+    def test_unsupported_needs_the_reason_and_the_check_that_would_settle_it(self):
+        unsupported = {
+            "claim": "P2:C2", "verdict": "unsupported", "because": "The source is silent.", "check": "Boot 6.12.",
+        }  # fmt: skip
+        stands = {"claim": "P2:C1", "verdict": "stands", "reason": "Held."}
+        expected = {"P2:C1", "P2:C2"}
+        found = advise.validate_challenges({"challenges": [stands, unsupported]}, expected, self.CLAIMS, "p1")
+        self.assertEqual(found[1]["check"], "Boot 6.12.")
+        for bad in (unsupported | {"check": ""}, {k: v for k, v in unsupported.items() if k != "because"}):
+            with self.subTest(bad=bad), self.assertRaises(advise.AdviseError):
+                advise.validate_challenges({"challenges": [stands, bad]}, expected, self.CLAIMS, "p1")
+
+    def statuses(self, verdict, answer):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            panel = [advise.Participant("p1", "claude", "opus"), advise.Participant("p2", "copilot", "gpt-6")]
+            attack = {"claim": "P2:C1", "verdict": verdict, "because": "b", "instead": "i", "risk": "r",
+                      "evidence": "my reading", "check": "Boot a 6.12 kernel."}  # fmt: skip
+            (root / "p1").mkdir()
+            (root / "p2").mkdir()
+            advise.write_json(root / "p1" / "disproof.json", {"challenges": [attack]})
+            advise.write_json(root / "p2" / "disproof.json", {"challenges": []})
+            replies = [{"claim": "P2:C1", "verdict": answer, "reason": "r", "evidence": "my reading"}] if answer else []
+            final = {"p1": {"replies": []}, "p2": {"replies": replies}}
+            return advise.claim_statuses(root, panel, final), advise.render_disproof(root, panel, final)
+
+    def test_an_attack_that_only_shows_the_source_is_silent_does_not_remove_the_claim(self):
+        for answer in ("concede", "defend", None):
+            with self.subTest(answer=answer):
+                found, shown = self.statuses("unsupported", answer)
+                self.assertEqual(found["P2:C1"]["status"], "open")
+                self.assertEqual(found["P2:C1"]["checks_that_would_settle_it"], ["Boot a 6.12 kernel."])
+                text = "\n".join(shown)
+                self.assertIn("0 of 1 attempts to disprove", text)
+                self.assertIn("- **Check that would settle it:** Boot a 6.12 kernel.", text)
+
+    def test_only_a_conceded_disproof_withdraws_a_claim(self):
+        self.assertEqual(self.statuses("disproved", "concede")[0]["P2:C1"]["status"], "withdrawn")
+        self.assertEqual(self.statuses("disproved", "defend")[0]["P2:C1"]["status"], "contested")
+        self.assertEqual(self.statuses("disproved", None)[0]["P2:C1"]["status"], "contested")
+
+
+class WebEvidenceTest(unittest.TestCase):
+    def test_a_page_cited_in_a_reply_is_fetched_and_its_quote_looked_up(self):
+        advise._PAGES.clear()
+        evidence = 'https://kernel.example/slub.c: "no_hash_pointers_enable() is called when slub_debug is set"'
+        page = "In kmem_cache_init(), no_hash_pointers_enable() is called when slub_debug is set by any flag."
+        with mock.patch.object(advise.cc, "fetch_url", return_value=page) as fetch:
+            lines = advise.quoted_evidence(evidence, Path("/nowhere"))
+            self.assertEqual(lines, ["  - https://kernel.example/slub.c (quote-found)"])
+            advise.quoted_evidence(evidence, Path("/nowhere"))
+        fetch.assert_called_once()
+        advise._PAGES.clear()
+        with mock.patch.object(advise.cc, "fetch_url", side_effect=advise.cc.SourceError("down")):
+            lines = advise.quoted_evidence(evidence, Path("/nowhere"))
+            self.assertEqual(lines, ["  - https://kernel.example/slub.c (source-unreadable)"])
+        advise._PAGES.clear()
+
+    def test_reply_sessions_have_the_web_and_no_shell(self):
+        member = advise.Participant("p1", "copilot", "gpt-6")
+        command = advise.panel_command(member, "prompt", True, None, 5.0)
+        self.assertIn("--deny-tool=shell", command)
+        self.assertTrue(any("web_search" in part for part in command))
+        claude = advise.panel_command(advise.Participant("p2", "claude", "opus"), "prompt", True, None, 5.0)
+        self.assertTrue(any("WebSearch" in part for part in claude))
+        self.assertFalse(any("Bash" in part for part in claude))
 
 
 class SavedSourceChecksTest(unittest.TestCase):
@@ -897,7 +968,9 @@ class AskFlowTest(unittest.TestCase):
     def reply(self, member, command, prompt, cwd, topic_dir, phase):
         files = sorted(str(path.relative_to(cwd)) for path in Path(cwd).rglob("*") if path.is_file())
         text = "\n".join((Path(cwd) / name).read_text() for name in files)
-        self.sessions.append({"phase": phase, "member": member.name, "files": files, "text": text})
+        self.sessions.append({
+            "phase": phase, "member": member.name, "files": files, "text": text, "command": command,
+        })  # fmt: skip
         if phase == "disprove":
             self.prompts[member.name] = prompt
         claim = {"id": "C1", "text": "x", "confidence": "Unsourced", "load_bearing": True}
@@ -969,6 +1042,12 @@ class AskFlowTest(unittest.TestCase):
                 self.assertEqual(item["files"], ["QUESTION.md", "frame.json"])
         replies = [item for item in self.sessions if item["phase"] == "reply"]
         self.assertEqual([item["member"] for item in replies], ["p1", "p2", "p3"])
+        for item in replies:
+            self.assertTrue(any(tool in " ".join(item["command"]) for tool in ("web_search", "WebSearch")))
+            self.assertNotIn("Bash", " ".join(item["command"]))
+        disproves = [item for item in self.sessions if item["phase"] == "disprove"]
+        for item in disproves:
+            self.assertFalse(any(tool in " ".join(item["command"]) for tool in ("web_search", "WebSearch")))
         self.assertIn("disproofs.json", replies[0]["files"])
         self.assertIn("positions/P1/disproof.json", replies[2]["files"])
         attack_files = [item["files"] for item in self.sessions if item["phase"] == "disprove"]

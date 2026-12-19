@@ -101,6 +101,12 @@ discussion: try to disprove each listed claim, once. Each author may answer your
       "risk": "The specific downside for a reader who relies on the claim.",
       "evidence": "A claim such as P1:C4, or positions/P2/sources/FILE: \"the exact words\""
     },
+    {
+      "claim": "P2:C5",
+      "verdict": "unsupported",
+      "because": "Why the cited source does not establish the claim: what it says, and what it leaves out.",
+      "check": "The check that would settle it: a command, a page, a test, or a document to read."
+    },
     {"claim": "P3:C1", "verdict": "stands", "reason": "What you tried, and why it failed."}
   ]
 }
@@ -108,6 +114,10 @@ discussion: try to disprove each listed claim, once. Each author may answer your
 
 - Give exactly one verdict for each listed claim. A disproof reads as one sentence: "I disagree with
   [claim] because [because]. Instead: [instead]. The risk in that approach is [risk]."
+- `unsupported` means the cited source does not establish the claim, such as a source that is silent
+  on the case, or that says it only for a neighbouring case. It does not mean the claim is false:
+  the claim stays in the result as open, with the check you name. Use `disproved` only with
+  evidence that the claim is false. A source that is silent is never a disproof.
 - `disproved` needs evidence. The strongest evidence is a claim whose quote was found or whose
   command passed, or words copied exactly from a saved source; the script looks the words up. Model
   judgement alone is reported as such. If you cannot disprove a claim with evidence, its verdict is
@@ -122,8 +132,8 @@ discussion: try to disprove each listed claim, once. Each author may answer your
 Every model is called. The working directory holds the same positions as before, each with the
 disproofs it made (`disproof.json`), and `disproofs.json`, every disproof of your own claims, each
 with the label of the position that made it; it is empty when none of your claims was disproved.
-You have no web access. Answer each disproved claim once, read the other positions and their
-disproofs, then give your final position.
+You may search the web and fetch pages, and you have no shell. Answer each challenged claim once,
+read the other positions and their disproofs, then give your final position.
 
 ```json
 {
@@ -138,8 +148,12 @@ disproofs, then give your final position.
 }
 ```
 
-- `defend` needs evidence of the same kinds a disproof may use. Confidence is not evidence; concede a
+- Before you concede, look for better evidence on the web. `defend` needs evidence of the same kinds
+  a disproof may use, or a page you found, cited as `https://example.org/page: "the exact words"`;
+  the script fetches the page and looks the words up. Confidence is not evidence; concede a
   disproof you cannot answer with evidence.
+- A claim marked `unsupported` is not removed by conceding it. Defend it with the better source, or
+  concede that it is not established; either way it is reported as open.
 - When several models disproved the same claim, one answer covers them all.
 - Change your probabilities for evidence, not because others disagree. If no disproof holds, keep
   your numbers and say why.
@@ -150,7 +164,10 @@ disproofs, then give your final position.
 
 The working directory holds `frame.json`, each final position with its replies under `final/`, and
 each position's claims, check results, and disproofs of other positions under `positions/`, all
-unnamed. `saved-source-checks.json` gives, for each saved source a disproof or a defence quotes,
+unnamed. `claim-status.json` says what became of each attacked claim: `withdrawn` (disproved, and its
+author conceded: it carries no weight), `contested` (disproved, and defended or unanswered), or
+`open` (only found unsupported: it keeps its weight, and the check that would settle it is listed).
+`saved-source-checks.json` gives, for each saved source a disproof or a defence quotes,
 whether the quoted words are in it (`quote-found`) or not; a disproof or defence whose quote is
 missing is unchecked. You did not write the frame. A claim disproved with checked evidence, and not defended with
 better evidence, carries no weight. Write
@@ -164,7 +181,8 @@ before the first heading. If most of the final positions rest on guessing, say s
   figures, so do not repeat them.
 - `## Suggestion`, when the reader wants one: the recommendation most supported by evidence, and
   which positions differ from it.
-- `## Where It Still Disagrees`: each live disagreement, and what evidence would settle it.
+- `## Where It Still Disagrees`: each live disagreement, and what evidence would settle it. List
+  every `open` claim here with its check; do not drop it, and do not state it as established.
 
 Report the positions as they are. Do not add a view of your own.
 

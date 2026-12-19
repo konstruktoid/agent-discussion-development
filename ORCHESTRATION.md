@@ -60,7 +60,10 @@ about each command both times, because the claims can change in between.
 | Author | Search and fetch the web, read the topic and context directories, write the files named for the phase | Run commands, write `checks.json` or a review, use MCP servers |
 | Reviewer | Read a temporary copy of the criteria, draft, claims, checks, and sources | Run commands, use the web, write files, see the other review |
 | Panel member, frame and research | Search and fetch the web, read a temporary copy of the question and frame, read the context directory | Run commands, write files, see another member's work |
-| Panel member, disprove, reply, and summary | Read a temporary copy of the positions, checks, and sources, read the context directory | Run commands, use the web, write files |
+| Panel member, reply | Search and fetch the web, read a temporary copy of the positions, checks, and sources, read the context directory | Run commands, write files |
+| Panel member, disprove and summary | Read a temporary copy of the positions, checks, and sources, read the context directory | Run commands, use the web, write files |
+
+A page a reply cites with its exact words (`https://example.org/page: "the words"`) is fetched by the script, which looks the words up and reports the result like any other quote.
 
 Panel members reply with JSON, except for the summary, and the script writes their files after
 validating them. For Copilot

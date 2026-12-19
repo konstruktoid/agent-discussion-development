@@ -1,175 +1,80 @@
 # Agent Discussion Development
 
-Ask a topic. Get advice you can act on, and a forward view of what is changing, argued out by two
-agents before it reaches you.
+Ask a question. Get advice whose evidence was checked before it reached you.
 
 ## What This Is
 
-You state a question. Two agents take it up in different roles: one proposes a recommendation, the
-other tries to break it. They argue in writing, in turns, in a Markdown file, researching as they go.
-When the recommendation stops changing, the first agent writes an advisory and the second files its
-dissent against it.
+You state a question and what a good answer must satisfy. One session drafts advice and lists every
+claim the advice rests on. A script fetches each source, looks for the quoted words, and runs the
+commands you approve. Two reviewers then read the result separately, and neither sees the other's
+review. The author answers each finding, and a reviewer may reply once to a refusal.
 
-You read the advisory. It tells you what to do, in what order, what it assumes, what is coming in
-this area, and what would make the advice wrong. If you want to know how it was arrived at, the
-discussion record is beside it.
-
-The point is not the conversation. The point is that the advice was attacked by something competent
-before you saw it, and that the attacks are on the record.
+You read one file: the recommendation, the evidence table, and both sides of any dispute that
+survived.
 
 ```bash
-./orchestrate.sh --topic verification-oracles \
-  --subject "How should an agent demonstrate correctness in a domain with no automated oracle?" \
-  --rounds 3
+./advise.py new ssh-kex
+"${EDITOR}" advice/ssh-kex/CRITERIA.md
+./advise.py run ssh-kex --context ../ansible-role-hardening --second-reviewer copilot:MODEL
+./advise.py decide ssh-kex applied --url https://github.com/OWNER/REPO/commit/SHA --recheck 2027-06-01
 ```
 
-That produces `discussions/verification-oracles-ADVICE.md`, backed by
-`discussions/verification-oracles.md`.
+## The Flow
 
-## Why Two Roles
+| Step | Done by | Output |
+|------|---------|--------|
+| 1. Criteria | You | `CRITERIA.md`: the question, the constraints, and the pass criteria. |
+| 2. Draft | Author, web access, no shell | `draft.md` and `claims.json`. |
+| 3. Check | Script, and you approve each command | `checks.json` and the saved sources. |
+| 4. Review | Two reviewers, no shell, no web access | `review-a.json` and `review-b.json`, at most five findings each. |
+| 5. Revise | Author | Corrected draft, and `response.json` with one answer per finding. |
+| 6. Check | Script | The same check on the corrected claims. |
+| 7. Rebuttal | A reviewer whose finding was refuted | One reply: withdraw, or uphold with evidence. |
+| 8. Advice | Script | `ADVICE.md`. No model writes the evidence table or the dissent. |
+| 9. Decision | You | One row in `advice/DECISIONS.tsv`. |
 
-A single agent asked for advice gives you a recommendation with no adversary. It will not tell you
-which of its own assumptions is load-bearing, because it does not know: nothing forced it to find
-out.
+A run is four model sessions, and up to six when findings are contested.
 
-Two agents given identical adversarial instructions give you a well documented argument and no
-recommendation. Both critique, neither commits, and you finish reading with a list of considerations.
+## Why This Shape
 
-So the roles are asymmetric:
+This replaces a format in which an analyst and a challenger argued for three rounds in one file. The
+runs are kept in `meta/`. Each part below answers a defect in that format or a published result. Most
+of the studies cover code review or question answering. None measures advice of this kind.
 
-| Role | Rules | Owns |
-|------|-------|------|
-| **Analyst** | `roles/analyst.md` | The recommendation. Keeps one on the record from its first turn, revises it when the challenger lands a hit, and writes the advisory. |
-| **Challenger** | `roles/challenger.md` | The attack. Hunts unstated assumptions, checks the citations the recommendation rests on, prices what was left uncosted, and files the dissent. |
-
-Each role has a failure mode it is written against. The analyst's is the survey: three options laid
-out evenly, no choice made. The challenger's is contrarianism: objections to claims that were never
-load-bearing. Both role files name the failure and forbid it.
-
-The analyst must recommend something on every turn, including the last one. A discussion that ends
-with a documented disagreement and no recommendation has failed, however rigorous it was.
-
-## What You Get
-
-`discussions/<topic>-ADVICE.md`, written to `templates/ADVICE.md`:
-
-| Section | Content |
-|---------|---------|
-| Recommendation | One paragraph. What to do. Followed immediately by the weakest claim it rests on. |
-| Actions | Ordered. Each with a first concrete step, a rough effort, and its preconditions. |
-| Options Considered | What lost, and the specific reason. Including anything the challenger argued for. |
-| Trends and Horizon | Now, Near (three to twelve months), and Speculative. Dated sources. Every speculative entry carries a tripwire: the observable event that says it is happening. |
-| What Would Change This | The conditions under which the recommendation stops being correct, stated as things you could notice. |
-| Dissent | Written by the challenger. What it does not accept, and why. |
-| Corrections | Claims made, challenged with evidence, and withdrawn. |
-| Open Questions | What could not be settled, and what would settle it. |
-| Sources | Everything cited, with dates. |
-
-Two of those sections carry most of the value over asking one model once. **Corrections** shows what
-was tried and did not survive. **What Would Change This** is what makes the advisory still useful in
-six months instead of stale.
-
-## Evidence Rules
-
-The discussion record is the authority for what a participant has claimed. It is not the limit of
-what they may know. Participants are required to research the topic: search, read documentation,
-inspect files, run commands.
-
-Two rules govern what comes back:
-
-- **Any claim about the world carries a source.** Otherwise it is tagged `[Unsourced]` and treated as
-  a prior. An unsourced claim loses to a sourced one without further argument.
-- **Any claim about the future carries a date.** A trend claim resting on undated material is
-  `[Unsourced]`.
-
-Claims are tagged `[Certain]`, `[Likely]`, `[Guessing]`, or `[Unsourced]` before they are made. A
-recommendation may rest on the first two. If it rests on either of the last two, the advisory names
-that claim as its weakest link.
-
-Nothing verifies a citation automatically. The challenger is instructed to follow the ones the
-recommendation depends on. That is the only check in the system, and it is worth knowing its limit.
+| Choice | Reason |
+|--------|--------|
+| Blind reviewers | After misleading early signals, agents that shared a message board believed the wrong answer more often than agents working alone: 69 against 32 per cent for Sonnet 5.5 ([Anthropic, 2026-12-09](https://www.anthropic.com/research/multi-agent-governance)). The shared discussion file worked like that board. |
+| A second model family | One same-model review and one cross-model review matched 56.7 per cent of planted errors, against 42.7 per cent for two same-model reviews ([Song, arXiv:2610.01471](https://arxiv.org/abs/2610.01471), single author, not peer reviewed). |
+| Claims read against the full source | Across 14 models most links worked, but frontier models' cited facts matched the source in 39 to 77 per cent of cases ([arXiv:2605.06635](https://arxiv.org/abs/2605.06635)). A quote check alone finds the rarer failure. |
+| Commands before opinions | Given the results of official tests, five of six reviewers improved on both missed defects and false alarms. Generated tests helped less ([arXiv:2610.01023](https://arxiv.org/abs/2610.01023)). |
+| A lookup limit | Raising the limit from 2 to 150 tool calls lowered one model's factual accuracy from 80.0 to 57.9 per cent ([arXiv:2605.06635](https://arxiv.org/abs/2605.06635)). |
+| One rebuttal, evidence only | More debate rounds raise agreement without reliably raising accuracy ([arXiv:2612.20577](https://arxiv.org/abs/2612.20577), 2026-12-13). Free-form critique scored below a single reviewer, and critique that had to cite evidence scored above it ([arXiv:2608.18167](https://arxiv.org/abs/2608.18167)). |
+| Criteria written first, by you | Agreeing how success is checked before work starts is part of Anthropic's harness design ([2026-03-24](https://www.anthropic.com/engineering/harness-design-long-running-apps)). |
 
 ## Repository Contents
 
 | Path | Role |
 |------|------|
-| `orchestrate.sh` | Runs the discussion, the advisory, and the dissent. Start here. |
-| `DISCUSSION-PROMPT.md` | Rules both roles share: files, turns, evidence, confidence, closure. |
-| `roles/analyst.md` | What the analyst's turns must contain, and how it writes the advisory. |
-| `roles/challenger.md` | What the challenger attacks, how it objects, and when it accepts. |
-| `templates/ADVICE.md` | The advisory structure. Section order is fixed. |
-| `instructions/written_language_instructions.md` | Writing standards applied to everything the agents write. |
-| `ORCHESTRATION.md` | Options, slots, exit codes, state file schema, cost, and limits. |
-| `discussions/` | Created on first run. One record and one advisory per topic. |
-| `meta/` | Discussions about this repository itself, kept out of the advisory corpus. |
-
-## Usage
-
-Ask a new topic:
-
-```bash
-./orchestrate.sh --topic <slug> --subject "<the question>" --rounds 3
-```
-
-State the subject as the question you want answered, with the context that constrains it. "What
-should we do about X, given Y" is a subject. "X" is not: the analyst will guess what you wanted to
-know, and the guess lands in the advisory as an unstated assumption.
-
-Continue where a run stopped:
-
-```bash
-./orchestrate.sh --topic <slug> --rounds 3
-```
-
-Discuss the repository itself, keeping it out of the advisory corpus:
-
-```bash
-./orchestrate.sh --topic <slug> --dir meta --subject "..." --rounds 3
-```
-
-See the prompts without spending anything:
-
-```bash
-./orchestrate.sh --topic <slug> --subject "..." --dry-run
-```
-
-By default the analyst is Claude Code and the challenger is GitHub Copilot CLI. Either role can run
-on either interface, and both can run on the same one. Pin the models: `COPILOT_MODEL` defaults to
-`auto`, which lets a router change the model between turns. `ORCHESTRATION.md` covers slots, roles,
-and the rest of the options.
-
-`--rounds` defaults to 3: a recommendation, an attack, and a revision. Extend afterwards if the
-recommendation is still moving; the state file makes a later run continue where the previous one
-stopped.
-
-## Turns and Closure
-
-A discussion advances in turns, not on a clock. One invocation produces one contribution and then
-stops. Nothing polls, nothing waits, and an idle discussion costs nothing.
-
-The intended ending is convergence: a recommendation is on the record and the challenger has either
-accepted it or has a dissent to file rather than an objection to raise. A discussion also closes when
-a participant has nothing substantive to add, or when the turn budget runs out. Repetition is not
-continuation.
-
-A run that hits the round cap has not converged, and its advisory carries more open questions. The
-final turn is still required to state a recommendation. An exhausted budget is not a reason to
-withhold one.
+| `advise.py` | Runs the flow and records decisions. Python 3.11 or later, standard library only. |
+| `check_claims.py` | Fetches sources, finds quotes, and runs approved commands. |
+| `roles/` | What the author and the reviewers are told. |
+| `templates/` | The criteria, the claims file, and the advisory structure. |
+| `instructions/written_language_instructions.md` | Writing standards for the author. |
+| `ORCHESTRATION.md` | Options, permissions, files, cost, and limits. |
+| `advice/` | Created on first use. One directory per topic. |
+| `meta/` | Runs of the earlier format, about this repository. |
 
 ## Scope
 
-This is a method and a script, not an application or a service. It produces written advice on one
-stated topic at a time.
-
-It suits questions where the answer is contestable and the cost of being wrong is real: which
-approach to take, what a change will cost, what is worth preparing for. It does not suit questions
-with a checkable answer, where one search settles it more cheaply than two agents arguing.
+Use it where the answer is contestable, being wrong costs something, and at least some of the
+evidence can be checked. One search settles a lookup for less.
 
 What it does not do:
 
-- It does not verify facts. Confidence tags and citations make claims easier to audit. They do not
-  make them true, and checking the ones that matter remains yours.
-- It does not track work. An advisory names actions and preconditions. Assigning, doing, and
-  approving them happens elsewhere.
-- It does not measure whether the advice was any good. The state file records what a run cost, not
-  what it was worth. That judgement is yours, and it is the only one that matters.
+- It does not prove that a source supports a claim. `quote-found` means the words are there. Judging
+  support is the reviewers' task, and they miss things.
+- It does not help much when no claim can be checked. The advice then rests on model judgement, and
+  its pass criteria read "unchecked".
+- It does not know whether the advice was good. `advise.py report` counts what was applied and how
+  many findings led to a change. If decisions accumulate and none changes what you ship, stop using
+  it and keep `templates/ADVICE.md`.

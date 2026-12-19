@@ -1,5 +1,8 @@
 # Arm Comparison: Orchestrated Against Solo
 
+> Corrected on 2026-12-19. The second finding under "What the Pair Does Establish" and the evidence
+> under "The Finding That Changes the Design" do not stand. See "Corrections" in `meta/README.md`.
+
 One matched pair, same subject, run 2026-08-07 and 2026-08-08. This is the screen that
 `meta/repository-direction-ADVICE.md` made action 4 and that `meta/repository-direction-SOLO-ADVICE.md`
 made action 1. It is n equal to one and settles nothing on its own. It is recorded because a matched

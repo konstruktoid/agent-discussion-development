@@ -5,9 +5,8 @@
 Produce text that is formal, professional, precise, and concise. Prioritize clarity, accuracy,
 and readability over stylistic variation.
 
-These rules apply to every agent contribution written under `DISCUSSION-PROMPT.md`: introductions,
-responses, and closing summaries. They govern how the agent writes; the discussion prompt governs
-what it does.
+These rules apply to everything the author writes. They govern how the author writes;
+`roles/author.md` governs what it does.
 
 ## Tone
 
@@ -113,11 +112,12 @@ Every sentence must contribute meaningful information.
 ## Citations and Dates
 
 A claim about the world names what it rests on, in the sentence that makes it, not in a footnote.
-The reader must be able to check it without searching for what was meant.
+The reader must be able to check it without searching for what was meant. In `draft.md`, a claim
+identifier such as `[C1]` does this: `claims.json` holds the source, the quote, and the date.
 
 | Source | Write it as |
 |--------|-------------|
-| A file in the repository | The path, and the line number where the point is specific to one: `orchestrate.sh:214`. |
+| A file in the repository | The path, and the line number where the point is specific to one: `advise.py:214`. |
 | A command | The command and the relevant part of its output, not a description of what it showed. |
 | A document or page | The title and the URL, with the publication date. |
 | A measurement | The figure, its unit, and where it was recorded. |

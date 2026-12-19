@@ -1,0 +1,187 @@
+"""Tests for the evidence checks."""
+
+import json
+import socket
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+import check_claims as cc
+
+
+def claim(**changes):
+    base = {
+        "id": "C1",
+        "text": "A claim.",
+        "confidence": "Certain",
+        "load_bearing": True,
+        "source": {
+            "type": "file",
+            "location": "notes.txt",
+            "date": "2026-12-19",
+            "quote": "the words that are in the source",
+        },
+    }
+    return base | changes
+
+
+class QuoteTest(unittest.TestCase):
+    def test_typography_case_and_line_breaks_do_not_matter(self):
+        text = "It says \u201cthe words\nthat  are in\u201d the source \u2014 here."
+        self.assertEqual(
+            cc.quote_status('"The words that are in" the source - here', text),
+            "quote-found",
+        )
+
+    def test_pdf_hyphenation_is_joined(self):
+        text = "a controlled compar-\nison of two reviewers"
+        self.assertEqual(
+            cc.quote_status("controlled comparison of two reviewers", text),
+            "quote-found",
+        )
+
+    def test_changed_figure_is_missing(self):
+        text = "only 9.6% of them lead the second model to the same errors"
+        self.assertEqual(
+            cc.quote_status("only 6.9% of them lead the second model", text),
+            "quote-missing",
+        )
+
+    def test_bare_figure_is_too_short(self):
+        self.assertEqual(
+            cc.quote_status("9.6%", "only 9.6% of them"), "quote-too-short"
+        )
+
+    def test_hidden_html_is_not_source_text(self):
+        text = cc.html_to_text("<p>one <b>tw</b>o</p><script>three</script><p>four</p>")
+        self.assertEqual(text.split(), ["one", "two", "four"])
+
+
+class ValidationTest(unittest.TestCase):
+    def load(self, *claims):
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "claims.json"
+            path.write_text(json.dumps({"claims": claims}))
+            return cc.load_claims(path)
+
+    def test_valid_claim(self):
+        self.assertEqual(len(self.load(claim())), 1)
+
+    def test_invalid_claims(self):
+        for bad in (
+            claim(id="../x"),
+            claim(confidence="Sure"),
+            claim(load_bearing="yes"),
+            claim(source=None),
+            claim(check={"argv": "rm -rf /"}),
+            claim(check={"argv": []}),
+        ):
+            with self.subTest(bad=bad), self.assertRaises(cc.ClaimError):
+                self.load(bad)
+
+    def test_duplicate_id(self):
+        with self.assertRaises(cc.ClaimError):
+            self.load(claim(), claim())
+
+
+class SourceTest(unittest.TestCase):
+    def resolve(self, address):
+        entry = (socket.AF_INET, socket.SOCK_STREAM, 6, "", (address, 443))
+        return mock.patch("socket.getaddrinfo", return_value=[entry])
+
+    def test_only_https_without_credentials(self):
+        for url in (
+            "http://example.com/",
+            "file:///etc/passwd",
+            "https://user:pw@example.com/",
+            "https://example.com:bad/",
+        ):
+            with self.subTest(url=url), self.assertRaises(cc.SourceError):
+                cc.validate_url(url)
+
+    def test_private_addresses_are_refused(self):
+        for address in ("127.0.0.1", "10.0.0.1", "169.254.169.254"):
+            with self.subTest(address=address), self.resolve(address):
+                with self.assertRaises(cc.SourceError):
+                    cc.validate_url("https://example.com/")
+
+    def test_redirects_are_checked(self):
+        with self.resolve("127.0.0.1"), self.assertRaises(cc.SourceError):
+            cc._CheckedRedirects().redirect_request(
+                None, None, 302, "", {}, "https://example.com/"
+            )
+
+    def test_file_stays_inside_context(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary) / "context"
+            root.mkdir()
+            (Path(temporary) / "secret").write_text("x")
+            (root / "link").symlink_to(Path(temporary) / "secret")
+            for location in ("../secret", "/etc/hostname", "link"):
+                with self.subTest(location=location), self.assertRaises(cc.SourceError):
+                    cc.read_file_source(location, root)
+
+
+class CheckTest(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.topic = Path(temporary.name) / "topic"
+        self.context = Path(temporary.name) / "context"
+        self.topic.mkdir()
+        self.context.mkdir()
+        (self.context / "notes.txt").write_text("See the words that are in the source.")
+
+    def check(self, *claims, approve=False):
+        (self.topic / "claims.json").write_text(json.dumps({"claims": claims}))
+        return cc.check_claims(self.topic, self.context, lambda *_: approve)
+
+    def test_source_is_saved_and_quote_found(self):
+        result = self.check(claim())["results"]["C1"]
+        self.assertEqual(result["evidence"], "quote-found")
+        self.assertIn("the words", (self.topic / result["saved_as"]).read_text())
+
+    def test_command_needs_approval(self):
+        marker = self.context / "ran"
+        item = claim(check={"argv": ["touch", str(marker)]})
+        self.assertEqual(
+            self.check(item)["results"]["C1"]["command"]["status"], "not-run"
+        )
+        self.assertFalse(marker.exists())
+        self.check(item, approve=True)
+        self.assertTrue(marker.exists())
+
+    def test_command_result(self):
+        for code, expect, status in (
+            ("print('yes')", "yes", "passed"),
+            ("print('yes')", "no", "failed"),
+            ("raise SystemExit(1)", "", "failed"),
+        ):
+            item = claim(check={"argv": [sys.executable, "-c", code], "expect": expect})
+            with self.subTest(code=code, expect=expect):
+                report = self.check(item, approve=True)
+                self.assertEqual(report["results"]["C1"]["command"]["status"], status)
+
+    def test_argv_does_not_reach_a_shell(self):
+        item = claim(check={"argv": ["echo", "$(id)"], "expect": "$(id)"})
+        report = self.check(item, approve=True)
+        self.assertEqual(report["results"]["C1"]["command"]["status"], "passed")
+
+    def test_problems_are_listed(self):
+        source = claim()["source"] | {"quote": "words that are nowhere in it"}
+        item = claim(source=source, check={"argv": ["false"]})
+        self.assertEqual(
+            cc.problems([item], self.check(item)),
+            [
+                "C1 (load-bearing): quote-missing",
+                "C1 (load-bearing): command not-run",
+            ],
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

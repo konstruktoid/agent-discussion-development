@@ -604,24 +604,30 @@ class PositionTest(unittest.TestCase):
     }
 
     def test_each_model_cites_a_sourced_claim_for_its_own_base_rate(self):
-        good = {"base_rates": {"F1": {"rate": 0.2, "claim": "C1"}}}
-        self.assertEqual(advise.validate_base_rates(good, ["F1"], self.CLAIMS, "p1")["F1"]["rate"], 0.2)
+        good = {"base_rates": {"F1": {"events": 1, "of": 5, "claim": "C1"}}}
+        found = advise.validate_base_rates(good, ["F1"], self.CLAIMS, "p1")["F1"]
+        self.assertEqual((found["events"], found["of"], found["rate"]), (1, 5, 0.2))
         for bad in (
             {"base_rates": {}},
-            {"base_rates": {"F1": {"rate": 0.2, "claim": "C9"}}},
-            {"base_rates": {"F1": {"rate": 0.2, "claim": "C2"}}},
-            {"base_rates": {"F1": {"rate": 2, "claim": "C1"}}},
+            {"base_rates": {"F1": {"events": 1, "of": 5, "claim": "C9"}}},
+            {"base_rates": {"F1": {"events": 1, "of": 5, "claim": "C2"}}},
+            {"base_rates": {"F1": {"rate": 0.2, "claim": "C1"}}},
+            {"base_rates": {"F1": {"events": 6, "of": 5, "claim": "C1"}}},
+            {"base_rates": {"F1": {"events": 0, "of": 0, "claim": "C1"}}},
+            {"base_rates": {"F1": {"events": 0.5, "of": 5, "claim": "C1"}}},
+            {"base_rates": {"F1": {"events": True, "of": 5, "claim": "C1"}}},
             {"base_rates": {"F1": 0.2}},
-            {"base_rates": {"F1": {"rate": 0.2, "claim": ["C1"]}}},
+            {"base_rates": {"F1": {"events": 1, "of": 5, "claim": ["C1"]}}},
         ):
             with self.subTest(bad=bad), self.assertRaises(advise.AdviseError):
                 advise.validate_base_rates(bad, ["F1"], self.CLAIMS, "p1")
 
     def test_none_found_needs_a_reason_and_no_claim_or_rate(self):
         reason = "Searched CISA and NVD; no count of comparable releases exists."
-        good = {"base_rates": {"F1": {"none_found": reason}, "F2": {"rate": 0.2, "claim": "C1"}}}
+        good = {"base_rates": {"F1": {"none_found": reason}, "F2": {"events": 1, "of": 5, "claim": "C1"}}}
         found = advise.validate_base_rates(good, ["F1", "F2"], self.CLAIMS, "p1")
-        self.assertEqual(found, {"F1": {"none_found": reason}, "F2": {"rate": 0.2, "claim": "C1"}})
+        self.assertEqual(found["F1"], {"none_found": reason})
+        self.assertEqual((found["F2"]["events"], found["F2"]["of"], found["F2"]["claim"]), (1, 5, "C1"))
         for bad in (
             {"none_found": ""},
             {"none_found": "  "},
@@ -637,7 +643,7 @@ class PositionTest(unittest.TestCase):
         prediction = {
             "id": "F1", "question": "Q?", "date": "2099-01-01", "resolution_source": "s", "comparison_class": "c",
         }  # fmt: skip
-        base = {"rate": 0.2, "claim": "C1"}
+        base = {"events": 1, "of": 5, "claim": "C1"}
         initial = {
             "p1": {
                 "base_rates": {"F1": base}, "probabilities": {"F1": 0.1},
@@ -652,50 +658,76 @@ class PositionTest(unittest.TestCase):
         self.assertIn("| no median | settled: yes per P1:C2 | no median |", table({}))
         self.assertNotIn("withdrawn", table({}))
         text = table({"P1:C2": {"status": "withdrawn"}})
-        self.assertIn("| 0.20 (0.20 to 0.20) | 0.50 (0.10 to 0.90) | 0.50 (0.10 to 0.90) |", text)
+        self.assertIn("| P1: 1 of 5 (P1:C1); P2: 1 of 5 (P2:C1) | P1 0.10, P2 0.90 | P1 0.10, P2 0.90 |", text)
         self.assertIn("- **F1:** yes per P1:C2, which its model conceded.", text)
         self.assertIn("settled: yes per P1:C2", table({"P1:C2": {"status": "contested"}}))
         self.assertIn("settled: yes per P1:C2", table({"P1:C2": {"status": "open"}}))
 
-    def test_a_base_rate_on_a_withdrawn_claim_is_left_out_and_a_weak_one_is_flagged(self):
+    def test_base_rates_are_counts_and_a_weak_claim_is_flagged(self):
         panel = [advise.Participant("p1", "claude", "opus"), advise.Participant("p2", "copilot", "gpt-6"),
                  advise.Participant("p3", "copilot", "gemini-3")]  # fmt: skip
         prediction = {
             "id": "F1", "question": "Q?", "date": "2099-01-01", "resolution_source": "s", "comparison_class": "c",
         }  # fmt: skip
         initial = {
-            m.name: {"base_rates": {"F1": {"rate": rate, "claim": claim}}, "probabilities": {"F1": 0.5}}
-            for m, rate, claim in zip(panel, (0.2, 0.4, 0.6), ("C1", "C2", "C3"))
+            m.name: {"base_rates": {"F1": {"events": n, "of": 5, "claim": claim}}, "probabilities": {"F1": 0.5}}
+            for m, n, claim in zip(panel, (0, 2, 3), ("C1", "C2", "C3"))
         }
         final = {m.name: {"probabilities": {"F1": 0.5}, "replies": []} for m in panel}
         status = {"P1:C1": {"status": "withdrawn"}, "P2:C2": {"status": "open"}, "P3:C3": {"status": "contested"}}
         text = "\n".join(advise.render_predictions([prediction], panel, ["a", "b", "c"], initial, final, status))
         self.assertIn(
-            "| 0.50 (0.40 to 0.60); withdrawn claim, left out: P1; claim still open: P2; claim in dispute: P3 |", text
+            "| P1: 0 of 5 (P1:C1, withdrawn); P2: 2 of 5 (P2:C2, open); P3: 3 of 5 (P3:C3, contested) | "
+            "0.50 (0.50 to 0.50) |", text
         )
-        self.assertIn("base 0.20 (P1:C1, withdrawn), 0.50 to 0.50", text)
-        self.assertIn("base 0.40 (P2:C2, open), 0.50 to 0.50", text)
-        alone = advise.render_predictions([prediction], panel[:1], ["a"], {"p1": initial["p1"]}, final, status)
-        self.assertIn("| withdrawn claim, left out: P1 |", "\n".join(alone))
+        self.assertIn("base 0 of 5 (P1:C1, withdrawn), 0.50 to 0.50", text)
+        self.assertNotIn("0.00", text)
 
-    def test_none_found_stays_out_of_the_median(self):
-        panel = [advise.Participant("p1", "claude", "opus"), advise.Participant("p2", "copilot", "gpt-6"),
-                 advise.Participant("p3", "copilot", "gemini-3")]  # fmt: skip
+    def test_two_models_show_both_numbers_and_none_found_says_what_follows(self):
+        panel = [advise.Participant("p1", "claude", "opus"), advise.Participant("p2", "copilot", "gpt-6")]
         prediction = {
             "id": "F1", "question": "Q?", "date": "2099-01-01", "resolution_source": "s", "comparison_class": "c",
         }  # fmt: skip
-        rates = [{"rate": 0.2, "claim": "C1"}, {"rate": 0.4, "claim": "C1"}, {"none_found": "Nothing fits."}]
         initial = {
-            m.name: {"base_rates": {"F1": rate}, "probabilities": {"F1": 0.5}} for m, rate in zip(panel, rates)
+            "p1": {"base_rates": {"F1": {"events": 0, "of": 5, "claim": "C1"}}, "probabilities": {"F1": 0.1}},
+            "p2": {"base_rates": {"F1": {"none_found": "Nothing fits."}}, "probabilities": {"F1": 0.4}},
         }
-        final = {m.name: {"probabilities": {"F1": 0.5}, "replies": []} for m in panel}
-        text = "\n".join(advise.render_predictions([prediction], panel, ["a", "b", "c"], initial, final))
-        self.assertIn("| 0.30 (0.20 to 0.40); none found: P3 |", text)
-        self.assertIn("| F1 | base 0.20 (P1:C1), 0.50 to 0.50 | base 0.40 (P2:C1), 0.50 to 0.50 |", text)
-        self.assertIn("| base none found, 0.50 to 0.50 |", text)
-        alone = {m.name: {"base_rates": {"F1": {"none_found": "x"}}, "probabilities": {"F1": 0.5}} for m in panel}
-        text = "\n".join(advise.render_predictions([prediction], panel, ["a", "b", "c"], alone, final))
-        self.assertIn("| none found | 0.50 (0.50 to 0.50) |", text)
+        final = {
+            "p1": {"probabilities": {"F1": 0.1}, "replies": []},
+            "p2": {"probabilities": {"F1": 0.3}, "replies": [], "base_rate_replies": {"F1": {"adopt": "P1:C1"}}},
+        }
+        text = "\n".join(advise.render_predictions([prediction], panel, ["a", "b"], initial, final))
+        self.assertIn("| P1: 0 of 5 (P1:C1); P2: none found, adopts P1:C1 |", text)
+        self.assertIn("| P1 0.10, P2 0.40 | P1 0.10, P2 0.30 |", text)
+        final["p2"]["base_rate_replies"] = {"F1": {"not_adopted": "Different class."}}
+        text = "\n".join(advise.render_predictions([prediction], panel, ["a", "b"], initial, final))
+        self.assertIn("P2: none found, does not adopt another's: Different class.", text)
+
+    def test_a_model_without_a_base_rate_must_adopt_another_or_say_why_not(self):
+        owed = {"F1": {"P1:C1"}}
+        self.assertEqual(
+            advise.validate_base_rate_replies({"base_rate_replies": {"F1": {"adopt": "P1:C1"}}}, owed, "p2"),
+            {"F1": {"adopt": "P1:C1"}},
+        )
+        self.assertEqual(
+            advise.validate_base_rate_replies(
+                {"base_rate_replies": {"F1": {"not_adopted": " Other class. "}}}, owed, "p2"
+            ),
+            {"F1": {"not_adopted": "Other class."}},
+        )
+        self.assertEqual(advise.validate_base_rate_replies({}, {}, "p2"), {})
+        for bad in (
+            {},
+            {"base_rate_replies": {}},
+            {"base_rate_replies": {"F1": {"adopt": "P1:C9"}}},
+            {"base_rate_replies": {"F1": {"not_adopted": " "}}},
+            {"base_rate_replies": {"F1": {"adopt": "P1:C1", "not_adopted": "x"}}},
+            {"base_rate_replies": {"F1": {"adopt": "P1:C1"}, "F2": {"adopt": "P1:C1"}}},
+        ):
+            with self.subTest(bad=bad), self.assertRaises(advise.AdviseError):
+                advise.validate_base_rate_replies(bad, owed, "p2")
+        with self.assertRaises(advise.AdviseError):
+            advise.validate_base_rate_replies({"base_rate_replies": {"F1": {"adopt": "P1:C1"}}}, {}, "p2")
 
     def test_a_settled_prediction_names_its_answer_and_a_sourced_claim(self):
         good = {"resolved": {"F1": {"answer": "yes", "claim": "C1"}}}
@@ -820,6 +852,37 @@ class SummaryTextTest(unittest.TestCase):
 class DeferralTest(unittest.TestCase):
     SUBS = ["a?", "b?", "c?"]
 
+    def test_a_prediction_about_what_is_newly_required_needs_the_edition_checked(self):
+        base = {"question": "Will DISA publish a revision that newly requires init_on_alloc=1?", "date": "2099-01-01",
+                "resolution_source": "s", "comparison_class": "c"}  # fmt: skip
+        for bad in (base, base | {"baseline": " "}, base | {"baseline": ["x"]}):
+            with self.subTest(bad=bad), self.assertRaises(advise.AdviseError):
+                advise.validate_predictions([bad] * 5)
+        checked = base | {"baseline": "RHEL 10 STIG V1R3, 2026-09-17: no rule for init_on_alloc"}
+        found = advise.validate_predictions([checked] * 5)
+        self.assertEqual(found[0]["baseline"], "RHEL 10 STIG V1R3, 2026-09-17: no rule for init_on_alloc")
+        plain = base | {"question": "Will DISA publish a RHEL 10 STIG revision in 2027?"}
+        self.assertNotIn("baseline", advise.validate_predictions([plain] * 5)[0])
+        text = "\n".join(advise.format_predictions(found))
+        self.assertIn("baseline: RHEL 10 STIG V1R3", text)
+        shown = "\n".join(advise.render_predictions(
+            found[:1], [advise.Participant("p1", "claude", "opus")], ["a"],
+            {"p1": {"base_rates": {"F1": {"none_found": "x"}}, "probabilities": {"F1": 0.1}}},
+            {"p1": {"probabilities": {"F1": 0.1}}},
+        ))
+        self.assertIn("Baseline: RHEL 10 STIG V1R3", shown)
+
+    def test_a_model_with_no_base_rate_is_owed_the_counts_the_others_found(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            ask = make_ask(temporary, ("claude:opus", "copilot:gpt-6"))
+            counted = {"F1": {"events": 0, "of": 5, "claim": "C3"}, "F2": {"none_found": "x"}}
+            nothing = {"F1": {"none_found": "x"}, "F2": {"none_found": "y"}}
+            for member, rates in zip(ask.panel, (counted, nothing)):
+                (Path(temporary) / member.name).mkdir()
+                advise.write_json(Path(temporary) / member.name / "initial.json", {"base_rates": rates})
+            self.assertEqual(ask.base_rates_owed(ask.panel[1]), {"F1": {"P1:C3"}})
+            self.assertEqual(ask.base_rates_owed(ask.panel[0]), {})
+
     def test_a_frame_defers_its_predictions_with_a_reason_or_gives_them(self):
         deferred = {"sub_questions": self.SUBS, "predictions_deferred": " candidates unknown "}
         frame = advise.validate_frame(deferred, True)
@@ -861,9 +924,10 @@ class DeferralTest(unittest.TestCase):
                 "source": {"type": "url", "location": "https://example.com", "date": "undated",
                            "quote": "Rain fell on 3 of 10 days"},
             }  # fmt: skip
-            good = {"claims": [rate], "probabilities": {"F1": 0.2}, "base_rates": {"F1": {"rate": 0.3, "claim": "C2"}}}
+            counted = {"F1": {"events": 3, "of": 10, "claim": "C2"}}
+            good = {"claims": [rate], "probabilities": {"F1": 0.2}, "base_rates": counted}
             for bad in (
-                good | {"base_rates": {"F1": {"rate": 0.3, "claim": "C1"}}},
+                good | {"base_rates": {"F1": {"events": 3, "of": 10, "claim": "C1"}}},
                 good | {"claims": [old]},
                 good | {"claims": "C2"},
                 good | {"probabilities": {}},
@@ -887,10 +951,15 @@ class SettingsTest(unittest.TestCase):
         "C4": {"id": "C4", "load_bearing": True, "confidence": "Unsourced"},
     }
 
-    def setting(self, **changes):
-        cis = {"status": "not_required", "claim": "C1", "version": "RHEL 10 v1.0.1"}
-        disa = {"status": "required", "claim": "C2", "version": "RHEL 10 STIG V1R3"}
-        return {"settings": [{"name": "init_on_free=1", "coverage": {"CIS": cis, "DISA STIG": disa} | changes}]}
+    def setting(self, item=None, **changes):
+        cis = {"status": "not_required", "claim": "C1", "version": "RHEL 10 v1.0.1", "evidence": "mapping"}
+        disa = {"status": "required", "claim": "C2", "version": "RHEL 10 STIG V1R3", "evidence": "publisher"}
+        whole = {
+            "name": "init_on_free=1", "coverage": {"CIS": cis, "DISA STIG": disa} | changes,
+            "interaction_claim": "C1",
+            "distribution_default": {"status": "on", "detail": "Ubuntu 26.04", "claim": "C1"},
+        }  # fmt: skip
+        return {"settings": [whole | (item or {})]}
 
     def test_every_benchmark_needs_a_status_a_load_bearing_sourced_claim_and_an_edition(self):
         found = advise.validate_settings(self.setting(), self.BENCHMARKS, self.CLAIMS, "p1")
@@ -905,6 +974,8 @@ class SettingsTest(unittest.TestCase):
             self.setting(CIS={"status": "required", "claim": "C4", "version": "v"}),
             self.setting(CIS={"status": "required", "claim": "C9", "version": "v"}),
             self.setting(CIS={"status": "required", "claim": "C1"}),
+            self.setting(CIS={"status": "required", "claim": "C1", "version": "v"}),
+            self.setting(CIS={"status": "required", "claim": "C1", "version": "v", "evidence": "blog"}),
             {"settings": "none"},
             {},
         ):
@@ -912,6 +983,34 @@ class SettingsTest(unittest.TestCase):
                 advise.validate_settings(bad, self.BENCHMARKS, self.CLAIMS, "p1")
         self.assertEqual(advise.validate_settings({}, [], self.CLAIMS, "p1"), [])
         self.assertEqual(advise.validate_settings({"settings": []}, self.BENCHMARKS, self.CLAIMS, "p1"), [])
+
+    def test_a_setting_needs_an_interaction_claim_and_the_distribution_default(self):
+        found = advise.validate_settings(self.setting(), self.BENCHMARKS, self.CLAIMS, "p1")[0]
+        self.assertEqual(found["interaction_claim"], "C1")
+        self.assertEqual(found["distribution_default"], {"status": "on", "detail": "Ubuntu 26.04", "claim": "C1"})
+        self.assertEqual(found["coverage"]["CIS"]["evidence"], "mapping")
+        unknown = self.setting({"distribution_default": {"status": "unknown"}})
+        self.assertEqual(
+            advise.validate_settings(unknown, self.BENCHMARKS, self.CLAIMS, "p1")[0]["distribution_default"],
+            {"status": "unknown"},
+        )
+        for bad in (
+            {"interaction_claim": None},
+            {"interaction_claim": "C3"},
+            {"interaction_claim": "C4"},
+            {"interaction_claim": "C9"},
+            {"distribution_default": None},
+            {"distribution_default": {"status": "maybe"}},
+            {"distribution_default": {"status": "on", "detail": "Ubuntu"}},
+            {"distribution_default": {"status": "on", "claim": "C1"}},
+            {"distribution_default": {"status": "on", "detail": "Ubuntu", "claim": "C9"}},
+        ):
+            with self.subTest(bad=bad), self.assertRaises(advise.AdviseError):
+                advise.validate_settings(self.setting(bad), self.BENCHMARKS, self.CLAIMS, "p1")
+        missing = self.setting()
+        del missing["settings"][0]["interaction_claim"]
+        with self.assertRaises(advise.AdviseError):
+            advise.validate_settings(missing, self.BENCHMARKS, self.CLAIMS, "p1")
 
     def test_a_setting_one_model_shows_as_required_is_reported_as_disputed(self):
         panel = [advise.Participant("p1", "copilot", "gpt-6"), advise.Participant("p2", "claude", "opus")]
@@ -948,6 +1047,63 @@ class SettingsTest(unittest.TestCase):
         self.assertEqual(rows["b"]["may_be_called_beyond"], ["CIS", "DISA"])
         text = "\n".join(advise.render_settings(["CIS", "DISA"], list(rows.values())))
         self.assertIn("| one position has not checked |", text)
+
+    def test_a_report_on_a_withdrawn_claim_is_never_cited(self):
+        panel = [advise.Participant("p1", "copilot", "gpt-6"), advise.Participant("p2", "claude", "opus")]
+        no = {"status": "not_required", "claim": "C1", "version": "v"}
+        yes = {"status": "required", "claim": "C2", "version": "v"}
+        initial = {
+            "p1": {"settings": [{"name": "a", "coverage": {"DISA": no}}]},
+            "p2": {"settings": [{"name": "a", "coverage": {"DISA": no}}, {"name": "b", "coverage": {"DISA": yes}}]},
+        }
+        status = {"P1:C1": {"status": "withdrawn"}, "P2:C2": {"status": "withdrawn"}}
+        rows = {row["name"]: row for row in advise.settings_coverage(panel, initial, status)}
+        self.assertEqual(rows["a"]["may_be_called_beyond"], [])
+        self.assertEqual(rows["b"]["coverage"]["DISA"], [{"by": "P2", "status": "unknown", "claim_withdrawn": True}])
+        text = "\n".join(advise.render_settings(["DISA"], list(rows.values())))
+        self.assertIn("unknown per P1 (its claim was withdrawn)", text)
+        self.assertIn("unknown per P2 (its claim was withdrawn)", text)
+        self.assertNotIn("P2:C2", text)
+        self.assertNotIn("P1:C1", text)
+
+    def test_a_disproof_that_only_corrects_a_date_leaves_the_requirement_standing(self):
+        panel = [advise.Participant("p1", "copilot", "gpt-6"), advise.Participant("p2", "claude", "opus")]
+        required = {"status": "required", "claim": "C4", "version": "RHEL 10 STIG, V-281303", "evidence": "publisher"}
+        setting = {"name": "init_on_free=1", "coverage": {"STIG": required}}
+        initial = {"p1": {"settings": []}, "p2": {"settings": [setting]}}
+        attack = {
+            "claim": "P2:C4", "verdict": "disproved", "because": "The page shows another date.",
+            "instead": "The finding requires init_on_free=1 and is dated 2026-09-17.", "risk": "r", "evidence": "e",
+        }
+
+        def statuses(answer):
+            with tempfile.TemporaryDirectory() as temporary:
+                directory = Path(temporary)
+                for name, challenges in (("p1", [attack]), ("p2", [])):
+                    (directory / name).mkdir()
+                    advise.write_json(directory / name / "disproof.json", {"challenges": challenges})
+                final = {"p1": {"replies": []}, "p2": {"replies": [{"claim": "P2:C4"} | answer]}}
+                return advise.claim_statuses(directory, panel, final)
+
+        corrected = statuses({"verdict": "correct", "reason": "The date was wrong.", "corrected": "Dated 2026-09-17."})
+        self.assertEqual(corrected["P2:C4"]["status"], "corrected")
+        self.assertEqual(corrected["P2:C4"]["corrected_text"], "Dated 2026-09-17.")
+        report = advise.settings_coverage(panel, initial, corrected)[0]["coverage"]["STIG"][0]
+        self.assertEqual((report["status"], report["claim"]), ("required", "C4"))
+        text = "\n".join(advise.render_settings(["STIG"], advise.settings_coverage(panel, initial, corrected)))
+        self.assertIn("required per P2:C4", text)
+        conceded = statuses({"verdict": "concede", "reason": "Wrong."})
+        self.assertEqual(conceded["P2:C4"]["status"], "withdrawn")
+        gone = advise.settings_coverage(panel, initial, conceded)[0]["coverage"]["STIG"][0]
+        self.assertEqual(gone["status"], "unknown")
+
+    def test_a_correction_needs_the_new_text(self):
+        claims = {"P2": {"C4"}}
+        good = {"replies": [{"claim": "P2:C4", "verdict": "correct", "reason": "Wrong date.", "corrected": "New."}]}
+        self.assertEqual(advise.validate_replies(good, {"P2:C4"}, claims, "p2")[0]["corrected"], "New.")
+        bad = {"replies": [{"claim": "P2:C4", "verdict": "correct", "reason": "Wrong date."}]}
+        with self.assertRaises(advise.AdviseError):
+            advise.validate_replies(bad, {"P2:C4"}, claims, "p2")
 
     def test_a_setting_the_collection_already_sets_is_listed_apart_from_the_candidates(self):
         panel = [advise.Participant("p1", "copilot", "gpt-6")]
@@ -1238,7 +1394,7 @@ class AskFlowTest(unittest.TestCase):
         number = int(member.name[1:])
         figures = {
             "probabilities": dict.fromkeys(IDS, number / 10),
-            "base_rates": {key: {"rate": number / 20, "claim": "C2"} for key in IDS},
+            "base_rates": {key: {"events": number, "of": 20, "claim": "C2"} for key in IDS},
             "resolved": {"F2": {"answer": "no", "claim": "C2"}} if number == 1 else {},
         }
         position = f"## Answers\n\nPosition {number} [C1]."
@@ -1326,8 +1482,8 @@ class AskFlowTest(unittest.TestCase):
 
         result = (self.advice / "will-it-rain" / "RESULT.md").read_text()
         self.assertIn("| F1 | Will thing 0 happen? |", result)
-        self.assertIn("| 0.10 (0.05 to 0.15) | 0.20 (0.10 to 0.30) | 0.40 (0.40 to 0.40) |", result)
-        self.assertIn("base 0.05 (P1:C2), 0.10 to 0.40 | base 0.10 (P2:C2), 0.20 to 0.40", result)
+        self.assertIn("P1: 1 of 20 (P1:C2); P2: 2 of 20 (P2:C2); P3: 3 of 20 (P3:C2) | 0.20 (0.10 to 0.30) |", result)
+        self.assertIn("base 1 of 20 (P1:C2), 0.10 to 0.40 | base 2 of 20 (P2:C2), 0.20 to 0.40", result)
         self.assertIn("> Doubt held by p1.", result)
         self.assertIn("> Doubt held by p3.", result)
         self.assertIn("| F2 | Will thing 1 happen? |", result)
@@ -1387,7 +1543,7 @@ class DeferredFlowTest(AskFlowTest):
             self.assertTrue(any(tool in " ".join(item["command"]) for tool in ("web_search", "WebSearch")))
         result = (self.advice / "will-it-rain" / "RESULT.md").read_text()
         self.assertIn("Will thing 0 happen?", result)
-        self.assertIn("base 0.05 (P1:C2), 0.10 to 0.40", result)
+        self.assertIn("base 1 of 20 (P1:C2), 0.10 to 0.40", result)
 
 class CommitTest(unittest.TestCase):
     def test_other_staged_work_is_left_alone(self):

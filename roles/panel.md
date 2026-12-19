@@ -20,7 +20,8 @@ Read `QUESTION.md`. Propose how the question should be broken down:
       "question": "Will X happen by 2027-12-31?",
       "date": "2027-12-31",
       "resolution_source": "Where a reader will look on that date, for example a URL or a named report",
-      "comparison_class": "The class of comparable past cases whose frequency gives a base rate"
+      "comparison_class": "The class of comparable past cases whose frequency gives a base rate",
+      "baseline": "Only for a prediction about what an edition newly requires: the edition you checked, its date, and what it says now about the item"
     }
   ]
 }
@@ -36,6 +37,9 @@ Read `QUESTION.md`. Propose how the question should be broken down:
   question asks which things, such as which settings, and you do not yet know the candidates, give an
   empty `predictions` list and say why in `predictions_deferred`. The predictions are then written
   from the positions, after the models have researched. Do not guess the candidates.
+- A prediction about what an edition newly requires or adds needs a `baseline`: the edition you
+  checked, its date, and what it says now about the item. A prediction without one is refused: nobody
+  can say what would be new.
 - A prediction never concerns a setting or change the collection already has, unless the question asks
   about it; check the collection before you write one.
 - A prediction is a yes-or-no question with a date after today and a resolution source that a
@@ -48,6 +52,9 @@ Read `QUESTION.md`. Propose how the question should be broken down:
   copy of a CIS Benchmark or of any licensed document: a mirror, a re-upload, or a third-party host.
 - Name a comparison class for each prediction, not a base rate: each model finds its own rate, so
   that no single number anchors them all.
+- When the frame lists `benchmarks`, give each candidate a prediction for every benchmark that does not
+  already require it, or say in the premise why it has none. Every claim a prediction's premise rests
+  on, such as that no edition exists yet, must be load-bearing and carry a source.
 - Spread the predictions across the sub-questions. Avoid predictions that are near-certain either way.
 - A person reviews and may edit the frame before anyone answers it.
 
@@ -61,16 +68,18 @@ question separately and you will not see its work until the next section.
   "position": "Markdown. Cite each claim as [C1].",
   "claims": [],
   "probabilities": {"F1": 0.35, "F2": 0.6},
-  "base_rates": {"F1": {"rate": 0.2, "claim": "C4"}, "F2": {"rate": 0.5, "claim": "C5"}},
+  "base_rates": {"F1": {"events": 1, "of": 5, "claim": "C4"}, "F2": {"events": 3, "of": 6, "claim": "C5"}},
   "resolved": {"F2": {"answer": "yes", "claim": "C6"}},
   "settings": [
     {
       "name": "init_on_free=1",
       "coverage": {
-        "CIS": {"status": "not_required", "claim": "C7", "version": "RHEL 10 v1.0.1"},
-        "DISA STIG": {"status": "required", "claim": "C8", "version": "RHEL 10 STIG V1R3, V-281303"}
+        "CIS": {"status": "not_required", "claim": "C7", "version": "RHEL 10 v1.0.1", "evidence": "mapping"},
+        "DISA STIG": {"status": "required", "claim": "C8", "version": "RHEL 10 STIG V1R3, V-281303", "evidence": "publisher"}
       },
-      "held": "no"
+      "held": "no",
+      "interaction_claim": "C9",
+      "distribution_default": {"status": "on", "detail": "Ubuntu 26.04 kernel config", "claim": "C10"}
     }
   ]
 }
@@ -81,13 +90,16 @@ question separately and you will not see its work until the next section.
   every claim about the world in it, and cite each load-bearing claim in the position.
 - `probabilities` holds one number from 0 to 1 for each prediction in `frame.json`, and nothing else.
   Use an empty object when there are no predictions.
-- `base_rates` holds, for each prediction, your own base rate for its comparison class and the claim
-  in `claims` that establishes it: the source that counts how often comparable cases happened. Find
+- `base_rates` holds, for each prediction, your own base rate for its comparison class as a count,
+  `events` out of `of` comparable cases, and the claim in `claims` that establishes it: the source that
+  counts how often comparable cases happened. The reader sees "0 of 5", not a rate. Find
   it yourself; no other model's rate is given to you. Start from it, and say in the position what
   moved you away from it. The claim needs a source or a command: a base rate cited to an unsourced
-  claim, or to a claim that says there is no base rate, is refused. When you looked and found no
+  claim, or to a claim that says there is no base rate, is refused. The claim must itself state the
+  count of comparable cases, such as "3 of 8 revisions", and your rate must follow from that count; a
+  claim that only shows something is absent from one document is not a base rate. When you looked and found no
   count of comparable cases, give `{"none_found": "what you searched and why nothing fits"}` with no
-  rate and no claim; the reader sees "none found", and nobody averages it. Use an empty object when
+  count and no claim; the reader sees "none found", and nobody averages it. Use an empty object when
   there are no predictions.
 - `resolved` lists each prediction that has already happened or can no longer happen, with `yes` or
   `no` and the sourced claim that shows it. Still give it a probability. Use an empty object when
@@ -97,9 +109,19 @@ question separately and you will not see its work until the next section.
   give the claim that checks it and the edition you checked. Search that edition's actual
   requirements, not its table of contents or a blog summary; a setting described as beyond a
   benchmark must have a claim that it is absent from that benchmark. The claim must be
-  load-bearing and carry a source or a command, so that the others can attack it. Use `unknown`
-  when you could not check, and say so; never call a setting beyond a benchmark you did not check.
-  Also give `held`: `yes` when the collection under `--context` already sets it (and `held_claim`,
+  load-bearing and carry a source or a command, so that the others can attack it. Also give `evidence`:
+  `publisher` when you read the benchmark's own text, `mapping` when you read a ComplianceAsCode control
+  file of it, which is the way to check a licensed CIS Benchmark (`products/<product>/controls/cis_*.yml`
+  or `controls/cis_*.yml` in github.com/ComplianceAsCode/content, for the edition the file names). A
+  mapping says what the file maps, not what the benchmark requires: name the file's version. Use
+  `unknown` when you could not check, and say so; never call a setting beyond a benchmark you did not
+  check.
+  Also give `interaction_claim`: a load-bearing claim about how the setting combines with what the
+  collection already sets, for example that another setting cancels or overrides it, or that you found
+  no interaction and looked in the kernel documentation. Recommend nothing that the collection's own
+  settings undo. Also give `distribution_default`: what each supported distribution's own kernel does
+  without the collection (`on`, `off`, `varies` with `detail` and a claim, or `unknown`); `held: no`
+  means only that the collection does not set it, not that it is off. Also give `held`: `yes` when the collection under `--context` already sets it (and `held_claim`,
   a load-bearing claim with a command or source that shows it), `no` when you searched and it does
   not, `unknown` when you could not look. Propose only settings the collection does not already set;
   list one it does set only with `held: yes`, so that the others do not treat it as new.
@@ -125,6 +147,9 @@ and, under `positions/`, each position's `position.md` and `claims.json`, labell
 
 - Write 5 to 10 predictions that cover the candidates the positions raise: each thing at least one
   position proposes, and above all each thing the positions disagree about. Do not add your own.
+- When `frame.json` lists `benchmarks`, give each candidate a prediction for every benchmark that does
+  not already require it, or leave it out and say why in no prediction. Do not rest a prediction on a
+  claim that is not load-bearing or has no source.
 - Each is a yes-or-no question with a date after today, a resolution source a person could check on
   that date, and a comparison class, as in the Frame section. Cite the publisher's own page, never
   an unofficial copy of a licensed document.
@@ -141,7 +166,7 @@ another model's work.
 {
   "claims": [],
   "probabilities": {"F1": 0.35},
-  "base_rates": {"F1": {"rate": 0.2, "claim": "C9"}},
+  "base_rates": {"F1": {"events": 1, "of": 5, "claim": "C9"}},
   "resolved": {}
 }
 ```
@@ -190,6 +215,10 @@ discussion: try to disprove each listed claim, once. Each author may answer your
   on the case, or that says it only for a neighbouring case. It does not mean the claim is false:
   the claim stays in the result as open, with the check you name. Use `disproved` only with
   evidence that the claim is false. A source that is silent is never a disproof.
+- Attack the claim's central assertion, not a detail. If the evidence supports what the claim asserts
+  and only a date, edition, count or wording is wrong, the verdict is `unsupported`, with the
+  correction as the check. Never write an `instead` that repeats the claim's assertion: a claim that
+  is disproved is withdrawn, and a true finding must not be lost over a detail.
 - `disproved` needs evidence. The strongest evidence is a claim whose quote was found or whose
   command passed, or words copied exactly from a saved source; the script looks the words up. Model
   judgement alone is reported as such. If you cannot disprove a claim with evidence, its verdict is
@@ -211,8 +240,10 @@ read the other positions and their disproofs, then give your final position.
 {
   "replies": [
     {"claim": "P1:C2", "verdict": "concede", "reason": "What the disproof shows, and what changes."},
-    {"claim": "P1:C4", "verdict": "defend", "reason": "Why the disproof fails.", "evidence": "P1:C5"}
+    {"claim": "P1:C4", "verdict": "defend", "reason": "Why the disproof fails.", "evidence": "P1:C5"},
+    {"claim": "P1:C6", "verdict": "correct", "reason": "What was wrong.", "corrected": "The claim as it now reads."}
   ],
+  "base_rate_replies": {"F1": {"adopt": "P2:C7"}, "F3": {"not_adopted": "Why the other count does not fit."}},
   "position": "Your final position, Markdown, with the same headings. Cite claims as [P1:C2].",
   "probabilities": {"F1": 0.3, "F2": 0.6},
   "changed": "What changed your mind, or why nothing did.",
@@ -224,6 +255,13 @@ read the other positions and their disproofs, then give your final position.
   a disproof may use, or a page you found, cited as `https://example.org/page: "the exact words"`;
   the script fetches the page and looks the words up. Confidence is not evidence; concede a
   disproof you cannot answer with evidence.
+- When a disproof is right about a detail, such as a date, an edition or a count, and the claim's
+  assertion still stands, answer `correct` and give the claim's new text in `corrected`. The claim keeps
+  its weight with that text. `concede` only when the assertion itself fails: a conceded claim is
+  withdrawn, and no coverage report or base rate may rest on it.
+- `base_rate_replies` has one entry for each prediction where you found no base rate and another model
+  found one; the task line lists them. `adopt` takes that model's count, naming its claim, or
+  `not_adopted` gives the reason it does not fit. Leave it empty when none is listed.
 - A claim marked `unsupported` is not removed by conceding it. Defend it with the better source, or
   concede that it is not established; either way it is reported as open.
 - When several models disproved the same claim, one answer covers them all.
@@ -238,11 +276,16 @@ The working directory holds `frame.json`, each final position with its replies u
 each position's claims, check results, and disproofs of other positions under `positions/`, all
 unnamed. `claim-status.json` says what became of each attacked claim: `withdrawn` (disproved, and its
 author conceded: it carries no weight), `contested` (disproved, and defended or unanswered), or
+`corrected` (disproved on a detail; the author gave the claim's new text, and it keeps its weight), or
 `open` (only found unsupported: it keeps its weight, and the check that would settle it is listed).
+Use these words as given: an author's concession of an `unsupported` claim does not withdraw it, so it
+is still `open`. `settings-coverage.json` marks a report whose claim was withdrawn.
 `settings-coverage.json`, when present, gives each proposed setting's status per benchmark as the
 positions reported it. A setting any position shows as required by a benchmark is not beyond that
 benchmark: say which claim shows it, and list a dispute under disagreement. Call a setting beyond a
-benchmark only when it is in that setting's `may_be_called_beyond`; otherwise say the benchmark is
+benchmark only when it is in that setting's `may_be_called_beyond`, and say "on mapping evidence" when
+it is also in `beyond_on_mapping_only`; where `distribution_default` is `on` or `varies`, say the
+distribution already does it, whatever the collection sets; otherwise say the benchmark is
 unchecked for it. A setting with a `held_by` entry is already in the collection: it is not a candidate
 and no recommendation adopts it. `saved-source-checks.json` gives, for each source a disproof or a defence quotes, whether the quoted
 words are in it (`quote-found`), are in it as a short phrase too brief to tie the source to the claim

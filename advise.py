@@ -80,7 +80,8 @@ VERDICTS = {
     "unsupported": ("because", "check"),
     "stands": ("reason",),
 }
-ANSWERS = {"concede": ("reason",), "defend": ("reason", "evidence")}
+ANSWERS = {"concede": ("reason",), "defend": ("reason", "evidence"), "correct": ("reason", "corrected")}
+NEWLY = re.compile(r"\b(newly|adds? or strengthens?|new requirements?)\b", re.IGNORECASE)
 REFERENCE = re.compile(r"\b(P\d+):(C\d+)\b")
 URL_QUOTE = re.compile(r"(https?://[^\s\"“”<>]+?)\s*:?\s*(?:\"([^\"]+)\"|“([^”]+)”)")
 SAVED_SOURCE = re.compile(
@@ -463,7 +464,15 @@ def validate_predictions(raw: Any, today: dt.date | None = None) -> list[dict[st
             raise AdviseError(f"{label} date must be YYYY-MM-DD") from error
         if today and date <= today:
             raise AdviseError(f"{label} resolves on {date}, which is not in the future")
-        predictions.append({"id": label, **fields})
+        baseline = item.get("baseline")
+        if baseline is not None and (not isinstance(baseline, str) or not baseline.strip()):
+            raise AdviseError(f"{label} baseline must be text, or left out")
+        if NEWLY.search(fields["question"]) and not baseline:
+            raise AdviseError(
+                f"{label} asks what a revision newly requires, so it needs a baseline: the edition checked, "
+                "its date, and what it says now about the item"
+            )
+        predictions.append({"id": label, **fields, **({"baseline": baseline.strip()} if baseline else {})})
     return predictions
 
 
@@ -514,6 +523,8 @@ def validate_frame(
 
 COVERAGE = ("required", "not_required", "unknown")
 HELD = ("yes", "no", "unknown")
+EVIDENCE = ("publisher", "mapping")
+DEFAULTS = ("on", "off", "varies", "unknown")
 
 
 def validate_settings(
@@ -561,8 +572,38 @@ def validate_settings(
             version = entry.get("version")
             if not isinstance(version, str) or not version.strip():
                 raise AdviseError(f"{label} {where} must name the edition checked, such as RHEL 10 STIG V1R3")
-            entries[benchmark] = {"status": status, "claim": entry["claim"], "version": version.strip()}
-        found = {"name": name.strip(), "held": held, "coverage": entries}
+            evidence = entry.get("evidence")
+            if evidence not in EVIDENCE:
+                raise AdviseError(
+                    f"{label} {where} must say whether its evidence is the benchmark's own text (publisher) "
+                    "or a ComplianceAsCode mapping of it (mapping)"
+                )
+            entries[benchmark] = {
+                "status": status, "claim": entry["claim"], "version": version.strip(), "evidence": evidence,
+            }  # fmt: skip
+        interaction = item.get("interaction_claim")
+        _evidence_claim(claims, interaction, f"setting {name}, interaction", label)
+        if not claims[interaction].get("load_bearing"):
+            raise AdviseError(
+                f"{label} setting {name}, interaction: must cite a load-bearing claim about how it combines with "
+                "what the collection already sets, or that you found no interaction"
+            )
+        default = item.get("distribution_default")
+        if not isinstance(default, dict) or default.get("status") not in DEFAULTS:
+            raise AdviseError(
+                f"{label} setting {name}: distribution_default must have a status of {', '.join(DEFAULTS)}"
+            )
+        shown_default = {"status": "unknown"}
+        if default["status"] != "unknown":
+            _evidence_claim(claims, default.get("claim"), f"setting {name}, distribution default", label)
+            detail = default.get("detail")
+            if not isinstance(detail, str) or not detail.strip():
+                raise AdviseError(f"{label} setting {name}: distribution_default must say on which distributions")
+            shown_default = {"status": default["status"], "detail": detail.strip(), "claim": default["claim"]}
+        found = {
+            "name": name.strip(), "held": held, "coverage": entries, "interaction_claim": interaction,
+            "distribution_default": shown_default,
+        }  # fmt: skip
         settings.append(found | ({"held_claim": held_claim} if held_claim else {}))
     return settings
 
@@ -614,10 +655,15 @@ def validate_base_rates(
                 )
             found[key] = {"none_found": reason.strip()}
             continue
-        if not isinstance(item, dict) or not _is_probability(item.get("rate")):
-            raise AdviseError(f"{label} base rate for {key} must have a rate from 0 to 1")
+        events, total = (item.get("events"), item.get("of")) if isinstance(item, dict) else (None, None)
+        whole = all(isinstance(n, int) and not isinstance(n, bool) for n in (events, total))
+        if not whole or not 0 <= events <= total or total < 1:
+            raise AdviseError(
+                f"{label} base rate for {key} must count comparable cases: events and of, whole numbers "
+                "with 0 <= events <= of and of at least 1"
+            )
         _evidence_claim(claims, item.get("claim"), f"base rate for {key}", label)
-        found[key] = {"rate": float(item["rate"]), "claim": item["claim"]}
+        found[key] = {"events": events, "of": total, "rate": events / total, "claim": item["claim"]}
     return {key: found[key] for key in ids}
 
 
@@ -678,7 +724,7 @@ def validate_replies(
     for item in items:
         verdict = item.get("verdict")
         if not isinstance(verdict, str) or verdict not in ANSWERS:
-            raise AdviseError(f"{label} answer on {item['claim']} must be concede or defend")
+            raise AdviseError(f"{label} answer on {item['claim']} must be concede, defend or correct")
         fields = _texts(item, ANSWERS[verdict], f"{label} on {item['claim']}")
         for position, claim in REFERENCE.findall(fields.get("evidence", "")):
             if claim not in claims.get(position, set()):
@@ -687,8 +733,34 @@ def validate_replies(
     return replies
 
 
+def validate_base_rate_replies(
+    data: dict[str, Any], owed: dict[str, set[str]], label: str
+) -> dict[str, dict[str, str]]:
+    """Check that a model that found no base rate adopts another model's, or says why not, for each one owed."""
+    items = data.get("base_rate_replies") or {}
+    if not isinstance(items, dict) or set(items) != set(owed):
+        raise AdviseError(
+            f"{label} must answer, in base_rate_replies, each base rate another model found where you found "
+            f"none: {', '.join(sorted(owed)) or 'none'}"
+        )
+    found = {}
+    for key, item in items.items():
+        if isinstance(item, dict) and set(item) == {"adopt"} and item["adopt"] in owed[key]:
+            found[key] = {"adopt": item["adopt"]}
+        elif isinstance(item, dict) and set(item) == {"not_adopted"} and isinstance(item["not_adopted"], str) \
+                and item["not_adopted"].strip():
+            found[key] = {"not_adopted": item["not_adopted"].strip()}
+        else:
+            raise AdviseError(
+                f"{label} base rate reply for {key} must be adopt, one of {', '.join(sorted(owed[key]))}, "
+                "or not_adopted with a reason"
+            )
+    return found
+
+
 def validate_final(
-    data: dict[str, Any], ids: list[str], claims: dict[str, set[str]], label: str
+    data: dict[str, Any], ids: list[str], claims: dict[str, set[str]], label: str,
+    owed: dict[str, set[str]] | None = None,
 ) -> dict[str, Any]:
     """Check a final position, its probabilities, and what is left unresolved."""
     final = _texts(data, ("position", "changed"), label)
@@ -697,7 +769,10 @@ def validate_final(
         raise AdviseError(f"{label} unresolved must be a string, empty if none")
     validate_references(final["position"], claims, label)
     probabilities = validate_probabilities(data, ids, label)
-    return {**final, "unresolved": unresolved.strip(), "probabilities": probabilities}
+    return {
+        **final, "unresolved": unresolved.strip(), "probabilities": probabilities,
+        "base_rate_replies": validate_base_rate_replies(data, owed or {}, label),
+    }  # fmt: skip
 
 
 def validate_references(text: str, claims: dict[str, set[str]], label: str) -> None:
@@ -1330,6 +1405,7 @@ def format_predictions(predictions: list[dict[str, Any]]) -> list[str]:
             f"  {item['id']}. {item['question']}",
             f"      resolves {item['date']} by {item['resolution_source']}",
             f"      comparison class: {item['comparison_class']}",
+            *([f"      baseline: {item['baseline']}"] if item.get("baseline") else []),
         ]
     return lines
 
@@ -1691,6 +1767,19 @@ class Ask(Flow):
             if item["verdict"] in ("disproved", "unsupported") and item["claim"].startswith(own)
         ]
 
+    def base_rates_owed(self, member: Participant) -> dict[str, set[str]]:
+        """The predictions where this model found no base rate and another model's count could be adopted."""
+        mine = read_json(self.dir / member.name / "initial.json").get("base_rates") or {}
+        owed: dict[str, set[str]] = {}
+        for key, rate in mine.items():
+            if "none_found" not in rate:
+                continue
+            for other in self.panel:
+                theirs = (read_json(self.dir / other.name / "initial.json").get("base_rates") or {}).get(key, {})
+                if other is not member and "events" in theirs:
+                    owed.setdefault(key, set()).add(f"{self.label(other)}:{theirs['claim']}")
+        return owed
+
     def reply(self) -> None:
         """Have every model read all positions and disproofs, answer its own, and give a final position."""
         files, claims, _ = self._positions()
@@ -1707,13 +1796,19 @@ class Ask(Flow):
                 f"Answer each of: {', '.join(sorted(expected))}." if expected
                 else "No claim of yours was challenged; give an empty replies list."
             )
+            owed = self.base_rates_owed(member)
+            owing = (
+                " Answer in base_rate_replies: "
+                + "; ".join(f"{key}, adopt one of {', '.join(sorted(ids_))}" for key, ids_ in sorted(owed.items()))
+                + "." if owed else " Give an empty base_rate_replies."
+            )
             task = self._task(
-                "Reply", web=True, extra=f"Your own position is {self.label(member)}. {answer}"
+                "Reply", web=True, extra=f"Your own position is {self.label(member)}. {answer}{owing}"
             )
 
-            def accept(data: dict[str, Any], member=member, expected=expected) -> dict[str, Any]:
+            def accept(data: dict[str, Any], member=member, expected=expected, owed=owed) -> dict[str, Any]:
                 replies = validate_replies(data, expected, claims, member.name)
-                return {"replies": replies, **validate_final(data, ids, claims, member.name)}
+                return {"replies": replies, **validate_final(data, ids, claims, member.name, owed)}
 
             final = self._reply(
                 member, "reply", task, {**files, "disproofs.json": disproofs}, True, "replies", accept
@@ -1733,7 +1828,9 @@ class Ask(Flow):
         files["claim-status.json"] = claim_statuses(self.dir, self.panel, final)
         if self._frame()["benchmarks"]:
             initial = {m.name: read_json(self.dir / m.name / "initial.json") for m in self.panel}
-            files["settings-coverage.json"] = {"settings": settings_coverage(self.panel, initial)}
+            files["settings-coverage.json"] = {
+                "settings": settings_coverage(self.panel, initial, files["claim-status.json"])
+            }
         task = self._task("Summary", web=False)
         reply = self._session(self.panel[1], "summary", task, files, web=False)
         try:
@@ -1761,11 +1858,11 @@ class Ask(Flow):
             f"Output: {self.output}. Panel: {', '.join(self.specs)}. Written {dt.date.today()}.", "",
             (self.dir / "summary.md").read_text(encoding="utf-8").rstrip(), "",
         ]  # fmt: skip
+        status = claim_statuses(self.dir, self.panel, final)
         if frame["predictions"]:
-            status = claim_statuses(self.dir, self.panel, final)
             lines += render_predictions(frame["predictions"], self.panel, self.specs, initial, final, status)
         if frame["benchmarks"]:
-            lines += render_settings(frame["benchmarks"], settings_coverage(self.panel, initial))
+            lines += render_settings(frame["benchmarks"], settings_coverage(self.panel, initial, status))
         lines += render_disproof(self.dir, self.panel, final)
         lines += ["## Unresolved Disagreement", ""]
         for member, spec in zip(self.panel, self.specs):
@@ -1878,26 +1975,72 @@ def saved_source_checks(directory: Path, panel: list[Participant], final: dict[s
     return found
 
 
-def settings_coverage(panel: list[Participant], initial: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
-    """Merge the settings the models proposed: for each benchmark, who says required or not, and on what claim."""
+def settings_coverage(
+    panel: list[Participant], initial: dict[str, dict[str, Any]], claim_status: dict[str, dict[str, Any]] | None = None
+) -> list[dict[str, Any]]:
+    """Merge the settings the models proposed: for each benchmark, who says required or not, and on what claim.
+
+    A report whose claim was withdrawn is never cited: it becomes an unknown report that says its claim was
+    withdrawn. A corrected claim keeps its report.
+    """
     merged: dict[str, dict[str, Any]] = {}
+
+    def withdrawn(member: Participant, claim: Any) -> bool:
+        return (claim_status or {}).get(f"{Ask.label(member)}:{claim}", {}).get("status") == "withdrawn"
+
     for member in panel:
+        by = Ask.label(member)
         for item in initial[member.name].get("settings") or []:
-            row = merged.setdefault(item["name"].casefold(), {"name": item["name"], "coverage": {}, "held_by": []})
-            if item.get("held") == "yes":
-                row["held_by"].append(f"{Ask.label(member)}:{item['held_claim']}")
+            row = merged.setdefault(
+                item["name"].casefold(),
+                {"name": item["name"], "coverage": {}, "held_by": [], "interactions": [], "defaults": []},
+            )
+            if item.get("held") == "yes" and not withdrawn(member, item["held_claim"]):
+                row["held_by"].append(f"{by}:{item['held_claim']}")
+            if item.get("interaction_claim"):
+                gone = withdrawn(member, item["interaction_claim"])
+                shown = {"claim_withdrawn": True} if gone else {"claim": item["interaction_claim"]}
+                row["interactions"].append({"by": by, **shown})
+            default = item.get("distribution_default")
+            if default:
+                gone = default.get("claim") and withdrawn(member, default["claim"])
+                row["defaults"].append(
+                    {"by": by, **({"status": "unknown", "claim_withdrawn": True} if gone else default)}
+                )
             for benchmark, entry in item["coverage"].items():
-                reports = row["coverage"].setdefault(benchmark, [])
-                reports.append({"by": Ask.label(member), **entry})
+                report = {"by": by, **entry}
+                if entry.get("claim") and withdrawn(member, entry["claim"]):
+                    report = {"by": by, "status": "unknown", "claim_withdrawn": True}
+                row["coverage"].setdefault(benchmark, []).append(report)
     for row in merged.values():
-        row.update(disputed=False, partly_checked=False, may_be_called_beyond=[])
+        row.update(disputed=False, partly_checked=False, may_be_called_beyond=[], beyond_on_mapping_only=[])
         for benchmark, reports in row["coverage"].items():
             statuses = {report["status"] for report in reports}
             row["disputed"] = row["disputed"] or {"required", "not_required"} <= statuses
             row["partly_checked"] = row["partly_checked"] or ("unknown" in statuses and len(statuses) > 1)
             if statuses == {"not_required"}:
                 row["may_be_called_beyond"].append(benchmark)
+                if all(report.get("evidence") == "mapping" for report in reports):
+                    row["beyond_on_mapping_only"].append(benchmark)
     return list(merged.values())
+
+
+def _report_text(report: dict[str, Any]) -> str:
+    """One model's coverage report, with its claim, the edition checked, and whether the evidence is a mapping."""
+    if report.get("claim_withdrawn"):
+        return f"unknown per {report['by']} (its claim was withdrawn)"
+    text = f"{report['status'].replace('_', ' ')} per {report['by']}"
+    if "claim" in report:
+        mapping = ", mapping evidence" if report.get("evidence") == "mapping" else ""
+        text += f":{report['claim']} ({_cell(report['version'])}{mapping})"
+    return text
+
+
+def _default_text(item: dict[str, Any]) -> str:
+    if item.get("claim_withdrawn"):
+        return f"{item['by']}: unknown (its claim was withdrawn)"
+    detail = f", {_cell(item['detail'])} ({item['claim']})" if item.get("claim") else ""
+    return f"{item['by']}: {item['status']}{detail}"
 
 
 def render_settings(benchmarks: list[str], rows: list[dict[str, Any]]) -> list[str]:
@@ -1905,23 +2048,28 @@ def render_settings(benchmarks: list[str], rows: list[dict[str, Any]]) -> list[s
     lines = [
         "## Benchmark Coverage", "",
         "A setting any model shows as required is not beyond that benchmark. Each report cites the model's own "
-        "claim and the edition it checked; the claim is in the evidence check.", "",
-        "| Setting | " + " | ".join(_cell(name) for name in benchmarks) + " | Disputed |",
-        "|---|" + "---|" * (len(benchmarks) + 1),
+        "claim and the edition it checked; the claim is in the evidence check. Mapping evidence is a "
+        "ComplianceAsCode control file, not the benchmark's own text. A report whose claim was withdrawn counts "
+        "as unknown and cites nothing. The distribution default is what the distribution's own kernel does "
+        "before the collection sets anything.", "",
+        "| Setting | " + " | ".join(_cell(name) for name in benchmarks) + " | Distribution default | Interaction "
+        "with the collection's settings | Disputed |",
+        "|---|" + "---|" * (len(benchmarks) + 3),
     ]  # fmt: skip
     held = [row for row in rows if row["held_by"]]
     rows = [row for row in rows if not row["held_by"]]
     for row in rows:
-        cells = []
-        for benchmark in benchmarks:
-            reports = row["coverage"].get(benchmark, [])
-            cells.append("; ".join(
-                f"{report['status'].replace('_', ' ')} per {report['by']}"
-                + (f":{report['claim']} ({_cell(report['version'])})" if "claim" in report else "")
-                for report in reports
-            ) or "not reported")  # fmt: skip
+        cells = [
+            "; ".join(_report_text(report) for report in row["coverage"].get(benchmark, [])) or "not reported"
+            for benchmark in benchmarks
+        ]
+        defaults = "; ".join(_default_text(item) for item in row["defaults"]) or "not reported"
+        interactions = "; ".join(
+            f"{item['by']}: claim withdrawn" if item.get("claim_withdrawn") else f"{item['by']}:{item['claim']}"
+            for item in row["interactions"]
+        ) or "not reported"
         flag = "yes" if row["disputed"] else "one position has not checked" if row["partly_checked"] else "no"
-        lines.append(f"| {_cell(row['name'])} | " + " | ".join(cells) + f" | {flag} |")
+        lines.append(f"| {_cell(row['name'])} | " + " | ".join(cells) + f" | {defaults} | {interactions} | {flag} |")
     lines.append("")
     if held:
         lines += [
@@ -1938,6 +2086,7 @@ def claim_statuses(
     """What became of each attacked claim; a claim nobody attacked is absent.
 
     withdrawn: disproved and its author conceded, so it carries no weight.
+    corrected: the author accepted a correction and gave the claim's new text; it keeps its weight.
     contested: disproved, and defended or not answered.
     open: only found unsupported, so the claim keeps its weight and the check that would settle it is listed.
     """
@@ -1951,13 +2100,15 @@ def claim_statuses(
     for claim, items in attacks.items():
         replies = final[owner[claim.split(":")[0]]]["replies"]
         answer = next((reply["verdict"] for reply in replies if reply["claim"] == claim), None)
+        corrected = next((reply.get("corrected") for reply in replies if reply["claim"] == claim), None)
         if any(item["verdict"] == "disproved" for item in items):
-            status = "withdrawn" if answer == "concede" else "contested"
+            status = {"concede": "withdrawn", "correct": "corrected"}.get(answer, "contested")
         else:
             status = "open"
         found[claim] = {
             "status": status,
             "reply": answer,
+            **({"corrected_text": corrected} if answer == "correct" else {}),
             "disproved_by": [item["by"] for item in items if item["verdict"] == "disproved"],
             "unsupported_by": [item["by"] for item in items if item["verdict"] == "unsupported"],
             "checks_that_would_settle_it": [item["check"] for item in items if item["verdict"] == "unsupported"],
@@ -2001,6 +2152,8 @@ def render_disproof(
                 entries.append("- **Reply:** none")
             else:
                 entries.append(f"- **Reply ({answer['verdict']}):** {_cell(answer['reason'])}")
+                if answer["verdict"] == "correct":
+                    entries.append(f"- **Corrected claim:** {_cell(answer['corrected'])}")
                 if answer["verdict"] == "defend":
                     entries += [
                         f"- **Reply evidence:** {_cell(answer['evidence'])}",
@@ -2020,6 +2173,30 @@ def render_disproof(
 
 def _spread(values: list[float]) -> str:
     return f"{statistics.median(values):.2f} ({min(values):.2f} to {max(values):.2f})"
+
+
+def _figures(panel: list[Participant], values: list[float]) -> str:
+    """With two models both numbers are shown, because a median of two hides the disagreement."""
+    if len(panel) == 2:
+        return ", ".join(f"{Ask.label(m)} {value:.2f}" for m, value in zip(panel, values))
+    return _spread(values)
+
+
+def base_rate_text(
+    member: Participant, key: str, initial: dict[str, dict[str, Any]], final: dict[str, dict[str, Any]],
+    status: dict[str, dict[str, Any]],
+) -> str:
+    """One model's base rate as a count, with its claim and the claim's state, or why it has none."""
+    rate = initial[member.name]["base_rates"][key]
+    if "events" in rate:
+        state = status.get(f"{Ask.label(member)}:{rate['claim']}", {}).get("status")
+        return f"{rate['events']} of {rate['of']} ({Ask.label(member)}:{rate['claim']}{', ' + state if state else ''})"
+    reply = (final[member.name].get("base_rate_replies") or {}).get(key, {})
+    if "adopt" in reply:
+        return f"none found, adopts {reply['adopt']}"
+    if "not_adopted" in reply:
+        return f"none found, does not adopt another's: {reply['not_adopted']}"
+    return "none found"
 
 
 def settlement_reports(
@@ -2051,9 +2228,10 @@ def render_predictions(
     """Tabulate each prediction: base rates, and probabilities before and after the disprove pass."""
     lines = [
         "## Predictions", "",
-        "Median across the panel, with the range in brackets. Each model found its own base rate. "
-        "A prediction a model reports as already settled has no median, because what happened is not "
-        "forecast; the report is the model's, and the cited claim is in the evidence check.", "",
+        "With two models both numbers are shown; with more, the median and the range in brackets. Each model "
+        "found its own base rate and gives it as a count of comparable cases. A prediction a model reports as "
+        "already settled has no median, because what happened is not forecast; the report is the model's, and "
+        "the cited claim is in the evidence check.", "",
         "| ID | Prediction | Resolves | Resolution source | Comparison class | Base rates | Before | After |",
         "|---|---|---|---|---|---|---|---|",
     ]  # fmt: skip
@@ -2065,38 +2243,14 @@ def render_predictions(
         if standing:
             base, before, after = "no median", "settled: " + "; ".join(standing), "no median"
         else:
-            given = {m.name: initial[m.name]["base_rates"][key] for m in panel}
-            usable, notes = [], []
-            missing = [Ask.label(m) for m in panel if "rate" not in given[m.name]]
-            if missing:
-                notes.append(f"none found: {', '.join(missing)}")
-            dropped, still_open, disputed = [], [], []
-            for m in panel:
-                rate = given[m.name]
-                if "rate" not in rate:
-                    continue
-                state = (status or {}).get(f"{Ask.label(m)}:{rate['claim']}", {}).get("status")
-                if state == "withdrawn":
-                    dropped.append(Ask.label(m))
-                    continue
-                usable.append(rate["rate"])
-                if state == "open":
-                    still_open.append(Ask.label(m))
-                elif state == "contested":
-                    disputed.append(Ask.label(m))
-            if dropped:
-                notes.append(f"withdrawn claim, left out: {', '.join(dropped)}")
-            if still_open:
-                notes.append(f"claim still open: {', '.join(still_open)}")
-            if disputed:
-                notes.append(f"claim in dispute: {', '.join(disputed)}")
-            base = "; ".join(([_spread(usable)] if usable else []) + notes) or "none found"
-            if not usable and missing and len(missing) == len(panel):
-                base = "none found"
-            before = _spread([initial[m.name]["probabilities"][key] for m in panel])
-            after = _spread([final[m.name]["probabilities"][key] for m in panel])
+            base = "; ".join(
+                f"{Ask.label(m)}: {base_rate_text(m, key, initial, final, status or {})}" for m in panel
+            )
+            before = _figures(panel, [initial[m.name]["probabilities"][key] for m in panel])
+            after = _figures(panel, [final[m.name]["probabilities"][key] for m in panel])
+        question = item["question"] + (f" Baseline: {item['baseline']}" if item.get("baseline") else "")
         cells = (
-            key, item["question"], item["date"], item["resolution_source"], item["comparison_class"],
+            key, question, item["date"], item["resolution_source"], item["comparison_class"],
             base, before, after,
         )  # fmt: skip
         lines.append("| " + " | ".join(_cell(cell) for cell in cells) + " |")
@@ -2113,10 +2267,7 @@ def render_predictions(
         key = item["id"]
         cells = []
         for m in panel:
-            rate = initial[m.name]["base_rates"][key]
-            state = (status or {}).get(f"{Ask.label(m)}:{rate.get('claim')}", {}).get("status")
-            flag = f", {state}" if state else ""
-            base = f"{rate['rate']:.2f} ({Ask.label(m)}:{rate['claim']}{flag})" if "rate" in rate else "none found"
+            base = base_rate_text(m, key, initial, final, status or {})
             cells.append(
                 f"base {base}, "
                 f"{initial[m.name]['probabilities'][key]:.2f} to {final[m.name]['probabilities'][key]:.2f}"

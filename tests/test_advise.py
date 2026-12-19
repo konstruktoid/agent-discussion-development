@@ -689,7 +689,9 @@ class AskFlowTest(unittest.TestCase):
                 ],
             },
             "reply": {
-                "replies": [{"claim": "P1:C1", "verdict": "defend", "reason": "Too narrow.", "evidence": "P1:C1"}],
+                "replies": [
+                    {"claim": "P1:C1", "verdict": "defend", "reason": "Too narrow.", "evidence": "P1:C1"}
+                ] if number == 1 else [],
                 "position": "Final [P2:C1].", "probabilities": dict.fromkeys(IDS, 0.4),
                 "changed": f"Nothing, said {member.name}.", "unresolved": f"Doubt held by {member.name}.",
             },
@@ -725,18 +727,21 @@ class AskFlowTest(unittest.TestCase):
             if item["phase"] == "independent":
                 self.assertEqual(item["files"], ["QUESTION.md", "frame.json"])
         replies = [item for item in self.sessions if item["phase"] == "reply"]
-        self.assertEqual([item["member"] for item in replies], ["p1"])
+        self.assertEqual([item["member"] for item in replies], ["p1", "p2", "p3"])
         self.assertIn("disproofs.json", replies[0]["files"])
+        self.assertIn("positions/P1/disproof.json", replies[2]["files"])
+        attack_files = [item["files"] for item in self.sessions if item["phase"] == "disprove"]
+        self.assertFalse(any("disproof.json" in name for files in attack_files for name in files))
         attacks = [item for item in self.sessions if item["phase"] == "disprove"]
         self.assertIn("positions/P3/checks.json", attacks[0]["files"])
         self.assertIn("Attack each of: P2:C1, P3:C1.", attacks[0]["text"] + self.prompts["p1"])
 
         result = (self.advice / "will-it-rain" / "RESULT.md").read_text()
         self.assertIn("| F1 | Will thing 0 happen? |", result)
-        self.assertIn("| 0.10 (0.05 to 0.15) | 0.20 (0.10 to 0.30) | 0.30 (0.20 to 0.40) |", result)
-        self.assertIn("base 0.05 (P1:C1), 0.10 to 0.40 | base 0.10 (P2:C1), 0.20 to 0.20", result)
+        self.assertIn("| 0.10 (0.05 to 0.15) | 0.20 (0.10 to 0.30) | 0.40 (0.40 to 0.40) |", result)
+        self.assertIn("base 0.05 (P1:C1), 0.10 to 0.40 | base 0.10 (P2:C1), 0.20 to 0.40", result)
         self.assertIn("> Doubt held by p1.", result)
-        self.assertIn(advise.UNCHALLENGED, result)
+        self.assertIn("> Doubt held by p3.", result)
         self.assertIn("2 of 6 attempts to disprove", result)
         self.assertIn("the claim's author conceded 0", result)
         row = (

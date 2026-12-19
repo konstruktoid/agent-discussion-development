@@ -103,10 +103,11 @@ discussion: try to disprove each listed claim, once. Each author may answer your
 
 ## Reply
 
-You are called only if another model disproved one of your claims. The working directory holds
-the same positions as before and `disproofs.json`, every disproof of your claims, each with the
-label of the position that made it. You have no web access. Answer each disproved claim once, then
-give your final position.
+Every model is called. The working directory holds the same positions as before, each with the
+disproofs it made (`disproof.json`), and `disproofs.json`, every disproof of your own claims, each
+with the label of the position that made it; it is empty when none of your claims was disproved.
+You have no web access. Answer each disproved claim once, read the other positions and their
+disproofs, then give your final position.
 
 ```json
 {

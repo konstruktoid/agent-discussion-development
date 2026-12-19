@@ -21,7 +21,7 @@ reviewers have read blind.
 | 2. Independent | Each model alone, with web access, no shell | `pN/position.md`, `pN/claims.json`, and `pN/initial.json` with a probability and the model's own base rate per prediction, the base rate backed by one of its claims. Every position has at least one load-bearing claim. No model sees another's work. |
 | 3. Check | Script, and you approve each command | `pN/checks.json` and the saved sources. |
 | 4. Disprove | Each model, once, no web access | `pN/disproof.json`: a verdict on every load-bearing claim of the other positions, either `stands` or `disproved` as "I disagree because, instead, the risk is" with evidence. Positions are labelled `P1`, `P2`, not by model. |
-| 5. Reply | Each model with a disproved claim, once, no web access | `pN/final.json`: `concede` or `defend` with evidence for each disproof of its own claims, then the final position and probabilities, what changed its mind, and what it still disputes. A model with no disproved claim is not called and keeps its initial position. |
+| 5. Reply | Each model, once, no web access | `pN/final.json`: `concede` or `defend` with evidence for each disproof of its own claims, if any, then, after reading every position and disproof, the final position and probabilities, what changed its mind, and what it still disputes. |
 | 6. Summary | The second model, no web access | `summary.md`, written from the final positions, their claims, the check results, and the disproofs. It opens with the most decision-relevant statement and backs each conclusion with a claim, not a head count. The model that wrote the frame does not write the summary. |
 | 7. Result | Script | `RESULT.md`: a first-line warning when most load-bearing claims are guesses, the summary, each prediction's base rates and its probabilities before and after, as median and range, every disproof and its reply with what the evidence check says about the evidence each side cites, each model's probabilities, each model's unresolved disagreement in its own words, and the evidence check. |
 
@@ -33,9 +33,8 @@ reviewers have read blind.
 
 The directory is `advice/` plus the question in lower case with hyphens, for example
 `advice/what-is-the-future-of-linux-security/`. Repeat the same command to resume a stopped run.
-A run is one framing session, one research session and one disprove session per model, one reply
-session per model whose claims were disproved, and one summary: 8 to 11 sessions for a panel of
-three. A reply that cannot be read as the expected JSON gets one request for a corrected reply,
+A run is one framing session, one research, one disprove, and one reply session per model, and one
+summary: 11 sessions for a panel of three. A reply that cannot be read as the expected JSON gets one request for a corrected reply,
 without web access, before the run stops.
 
 Use `ask` when the question is open and no one answer can be checked yet. The checks still apply to

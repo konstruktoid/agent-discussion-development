@@ -77,7 +77,6 @@ COPILOT_UNUSED_SERVER = "githubiq"
 OUTPUTS = ("forecast", "suggestion", "both")
 VERDICTS = {"disproved": ("because", "instead", "risk", "evidence"), "stands": ("reason",)}
 ANSWERS = {"concede": ("reason",), "defend": ("reason", "evidence")}
-UNCHALLENGED = "No claim of this position was disproved, so it was not asked to reply."
 REFERENCE = re.compile(r"\b(P\d+):(C\d+)\b")
 SAVED_SOURCE = re.compile(
     r"positions/(P\d+)/sources/([A-Za-z0-9][A-Za-z0-9._-]*)\s*:?\s*(?:\"([^\"]+)\"|“([^”]+)”)?"
@@ -1422,29 +1421,24 @@ class Ask(Flow):
         ]
 
     def reply(self) -> None:
-        """Let each model answer the disproofs of its own claims once, then give its final position."""
+        """Have every model read all positions and disproofs, answer its own, and give a final position."""
         files, claims, _ = self._positions()
+        for member in self.panel:
+            files[f"positions/{self.label(member)}/disproof.json"] = self.dir / member.name / "disproof.json"
         ids = self._ids()
         for member in self.panel:
             folder = self.dir / member.name
             if (folder / "final.json").is_file():
                 continue
             disproofs = self.disproofs_of(member)
-            if not disproofs:
-                initial = read_json(folder / "initial.json")
-                write_json(
-                    folder / "final.json",
-                    {
-                        "replies": [], "position": (folder / "position.md").read_text(encoding="utf-8").strip(),
-                        "changed": UNCHALLENGED, "unresolved": "", "probabilities": initial["probabilities"],
-                    },
-                )  # fmt: skip
-                continue
             expected = {item["claim"] for item in disproofs}
+            answer = (
+                f"Answer each of: {', '.join(sorted(expected))}." if expected
+                else "No claim of yours was disproved; give an empty replies list."
+            )
             task = self._task(
-                "Reply", web=False,
-                extra=f"Your own position is {self.label(member)}. Answer each of: {', '.join(sorted(expected))}.",
-            )  # fmt: skip
+                "Reply", web=False, extra=f"Your own position is {self.label(member)}. {answer}"
+            )
 
             def accept(data: dict[str, Any], member=member, expected=expected) -> dict[str, Any]:
                 replies = validate_replies(data, expected, claims, member.name)

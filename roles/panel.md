@@ -14,6 +14,7 @@ Read `QUESTION.md`. Propose how the question should be broken down:
   "premise": "Empty, or what is wrong with the question or what it misses.",
   "benchmarks": ["CIS", "DISA STIG"],
   "predictions_deferred": "Empty, or why the predictions cannot be written until the positions exist.",
+  "forecast_skipped": "Empty, or why the reader controls the outcome, so that a forecast measures nothing.",
   "sub_questions": ["What has to be true for X?", "..."],
   "predictions": [
     {
@@ -33,6 +34,9 @@ Read `QUESTION.md`. Propose how the question should be broken down:
   one in `benchmarks`, by the name a reader uses. Otherwise give an empty list.
 - Give 3 to 5 sub-questions. Each one, when answered, changes the forecast or the suggestion.
 - When the reader wants a forecast, give 5 to 10 predictions. Otherwise give an empty list.
+- When the reader controls the outcome, such as a prediction about what the reader's own repository or
+  the collection under `--context` will do, give no predictions and say why in `forecast_skipped`. A
+  forecast of the reader's own decision measures nothing. The person sees it and may add predictions.
 - The predictions must cover what the question asks, not a few items you happened to pick. If the
   question asks which things, such as which settings, and you do not yet know the candidates, give an
   empty `predictions` list and say why in `predictions_deferred`. The predictions are then written
@@ -70,6 +74,7 @@ question separately and you will not see its work until the next section.
   "probabilities": {"F1": 0.35, "F2": 0.6},
   "base_rates": {"F1": {"events": 1, "of": 5, "claim": "C4"}, "F2": {"events": 3, "of": 6, "claim": "C5"}},
   "resolved": {"F2": {"answer": "yes", "claim": "C6"}},
+  "interactions": [],
   "settings": [
     {
       "name": "init_on_free=1",
@@ -126,8 +131,20 @@ question separately and you will not see its work until the next section.
   not, `unknown` when you could not look. Propose only settings the collection does not already set;
   list one it does set only with `held: yes`, so that the others do not treat it as new.
   Use an empty list when you propose no setting.
+- `interactions` applies when the question is about settings the collection already sets, or asks which
+  settings weaken, cancel, undo, override or conflict with each other. Group the existing settings that
+  share a mechanism: all kernel boot arguments, all sysctls for one feature, all PAM modules of one stack,
+  all writers of one file. For each group, check which setting takes precedence, against the kernel or
+  tool documentation, and give
+  `{"mechanism": "kernel boot arguments for page initialisation", "settings": ["page_poison=1", "init_on_alloc=1"], "precedence": "which one wins, and what happens to the other", "effect": "overrides", "claim": "C4"}`,
+  where `effect` is `cancels`, `overrides`, `weakens` or `none`, and the claim is load-bearing with a
+  source or a command. Do not stop at a setting that is wrong on its own: a setting that is right alone
+  can be undone by another in its group. A group with `none` needs the same claim, naming where you
+  looked. The list may not be empty. Use an empty list otherwise.
+- Rank findings by impact and by how exposed a host with default variables is: a confirmed weakness that
+  every default host has comes first, a weakness that needs an unusual role selection or variable later.
 - The position has these headings: `## Answers` (one short paragraph per sub-question), then
-  `## Forecast` when the reader wants one (each prediction, your probability, and why), then
+  `## Forecast` when the reader wants one and `frame.json` has no `forecast_skipped` (each prediction, your probability, and why), then
   `## Suggestion` when the reader wants one (one recommendation, specific enough to start on), then
   `## What Would Change This`.
 - Never cite an unofficial copy of a CIS Benchmark or of any licensed document, whatever its host.
@@ -244,6 +261,7 @@ read the other positions and their disproofs, then give your final position.
     {"claim": "P1:C6", "verdict": "correct", "reason": "What was wrong.", "corrected": "The claim as it now reads."}
   ],
   "base_rate_replies": {"F1": {"adopt": "P2:C7"}, "F3": {"not_adopted": "Why the other count does not fit."}},
+  "command_replies": {"C9": {"explained": "Why the failed command does not change the count."}},
   "position": "Your final position, Markdown, with the same headings. Cite claims as [P1:C2].",
   "probabilities": {"F1": 0.3, "F2": 0.6},
   "changed": "What changed your mind, or why nothing did.",
@@ -258,12 +276,18 @@ read the other positions and their disproofs, then give your final position.
 - When a disproof is right about a detail, such as a date, an edition or a count, and the claim's
   assertion still stands, answer `correct` and give the claim's new text in `corrected`. The claim keeps
   its weight with that text. `concede` only when the assertion itself fails: a conceded claim is
-  withdrawn, and no coverage report or base rate may rest on it.
+  withdrawn, and no coverage report or base rate may rest on it. When the corrected claim is one of your
+  base rates, also give `count`, `{"events": 2, "of": 10}`: the table shows the corrected count.
 - `base_rate_replies` has one entry for each prediction where you found no base rate and another model
   found one; the task line lists them. `adopt` takes that model's count, naming its claim, or
   `not_adopted` gives the reason it does not fit. Leave it empty when none is listed.
-- A claim marked `unsupported` is not removed by conceding it. Defend it with the better source, or
-  concede that it is not established; either way it is reported as open.
+- A claim marked `unsupported` is not removed by conceding it. Correct it, or defend it with a page or
+  saved source and the exact words: it is then reported as `corrected`, or as `defended` when the check
+  finds every quote. Otherwise it stays `open`.
+- `command_replies` has one entry for each of your base-rate claims whose command failed the evidence
+  check; the task line lists them. Until it is answered, the base rate is shown as blocked. `explained`
+  says why the failure does not change the count; `blocked` says you cannot, and the base rate stays
+  blocked. A command fixed in `claims.json` and checked again with `advise.py check` needs neither.
 - When several models disproved the same claim, one answer covers them all.
 - Change your probabilities for evidence, not because others disagree. If no disproof holds, keep
   your numbers and say why.
@@ -277,7 +301,9 @@ each position's claims, check results, and disproofs of other positions under `p
 unnamed. `claim-status.json` says what became of each attacked claim: `withdrawn` (disproved, and its
 author conceded: it carries no weight), `contested` (disproved, and defended or unanswered), or
 `corrected` (disproved on a detail; the author gave the claim's new text, and it keeps its weight), or
-`open` (only found unsupported: it keeps its weight, and the check that would settle it is listed).
+`defended` (only found unsupported, and its author answered with quotes the check found), or `open`
+(only found unsupported and not corrected or defended with found quotes: it keeps its weight, and the
+check that would settle it is listed). A `corrected` claim may follow a finding of `unsupported` too.
 Use these words as given: an author's concession of an `unsupported` claim does not withdraw it, so it
 is still `open`. `settings-coverage.json` marks a report whose claim was withdrawn.
 `settings-coverage.json`, when present, gives each proposed setting's status per benchmark as the
@@ -296,10 +322,14 @@ the summary in Markdown, not JSON, under 500 words, between a line `<summary>` a
 `</summary>`. Anything outside those lines is discarded, so put no remark about your work before it. Open with the most decision-relevant statement,
 before the first heading. If most of the final positions rest on guessing, say so there.
 
-- `## Where the Evidence Points`: each conclusion with the claim that supports it, such as P2:C3.
+- `## Where the Evidence Points`: each conclusion with the claim that supports it, such as P2:C3. Rank
+  them by impact and by how exposed a host with default variables is. A confirmed weakness, one whose
+  claims are not `open`, `contested` or `withdrawn`, comes first and is never listed among the open
+  claims. A recommendation that another setting in the collection undoes, per an interaction the
+  positions report in `interactions.json`, is not a recommendation: say what undoes it.
   How many positions hold a conclusion is not support for it; a conclusion with no checked claim
   behind it says so.
-- `## Forecast`, when the reader wants one: what the predictions together say. The script adds the
+- `## Forecast`, when the reader wants one and `frame.json` has no `forecast_skipped`: what the predictions together say. The script adds the
   figures, so do not repeat them.
 - `## Suggestion`, when the reader wants one: the recommendation most supported by evidence, and
   which positions differ from it.

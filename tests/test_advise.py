@@ -595,7 +595,7 @@ class PositionTest(unittest.TestCase):
             claim["load_bearing"] = True
             self.assertEqual(
                 advise.Ask._accept_position(data, folder, []),
-                {"probabilities": {}, "base_rates": {}, "resolved": {}, "settings": []},
+                {"probabilities": {}, "base_rates": {}, "resolved": {}, "settings": [], "interactions": []},
             )
 
     CLAIMS = {
@@ -983,6 +983,42 @@ class SettingsTest(unittest.TestCase):
                 advise.validate_settings(bad, self.BENCHMARKS, self.CLAIMS, "p1")
         self.assertEqual(advise.validate_settings({}, [], self.CLAIMS, "p1"), [])
         self.assertEqual(advise.validate_settings({"settings": []}, self.BENCHMARKS, self.CLAIMS, "p1"), [])
+
+    def test_a_question_about_cancelling_settings_needs_each_pair_checked(self):
+        question = "Which settings that the role enables make a host weaker, or cancel each other?"
+        self.assertTrue(advise.INTERACTIVE.search(question))
+        self.assertFalse(advise.INTERACTIVE.search("Which settings does CIS require?"))
+        self.assertTrue(advise.INTERACTIVE.search("Which settings that the collection already enables matter?"))
+        pair = {
+            "mechanism": "kernel boot arguments for page initialisation",
+            "settings": ["page_poison=1", "init_on_alloc"],
+            "precedence": "page_poison=1 wins: init_on_alloc is turned off", "effect": "overrides", "claim": "C1",
+        }  # fmt: skip
+        found = advise.validate_interactions({"interactions": [pair]}, self.CLAIMS, "p1", True)
+        self.assertEqual(found, [pair])
+        self.assertEqual(advise.validate_interactions({}, self.CLAIMS, "p1", False), [])
+        for bad in (
+            None,
+            [],
+            [{**pair, "settings": ["page_poison=1"]}],
+            [{**pair, "settings": ["page_poison=1", " page_poison=1 "]}],
+            [{**pair, "effect": "maybe"}],
+            [{**pair, "claim": "C3"}],
+            [{**pair, "claim": "C9"}],
+            [{**pair, "precedence": ""}],
+            [{k: v for k, v in pair.items() if k != "mechanism"}],
+        ):
+            with self.subTest(bad=bad), self.assertRaises(advise.AdviseError):
+                advise.validate_interactions({"interactions": bad}, self.CLAIMS, "p1", True)
+
+    def test_interactions_checked_are_listed_without_a_withdrawn_claim(self):
+        panel = [advise.Participant("p1", "copilot", "gpt-6"), advise.Participant("p2", "claude", "opus")]
+        keep = {"mechanism": "boot", "settings": ["a", "b"], "precedence": "a wins", "effect": "cancels", "claim": "C1"}
+        gone = {"mechanism": "sysctl", "settings": ["c", "d"], "precedence": "d", "effect": "weakens", "claim": "C2"}
+        initial = {"p1": {"interactions": [keep, gone]}, "p2": {}}
+        text = "\n".join(advise.render_interactions(panel, initial, {"P1:C2": {"status": "withdrawn"}}))
+        self.assertIn("| boot | a, b | a wins | cancels | P1:C1 |", text)
+        self.assertNotIn("c, d", text)
 
     def test_a_setting_needs_an_interaction_claim_and_the_distribution_default(self):
         found = advise.validate_settings(self.setting(), self.BENCHMARKS, self.CLAIMS, "p1")[0]
@@ -1601,6 +1637,143 @@ class CommitTest(unittest.TestCase):
             self.assertIn("git ignores", shown.call_args.args[0])
             log = subprocess.run(["git", "-C", temporary, "log"], capture_output=True, text=True, check=False)
             self.assertNotEqual(log.returncode, 0)
+
+
+class ThirdRunTest(unittest.TestCase):
+    """Regression tests from the third run: which settings the collection already enables make a host weaker."""
+
+    PANEL = [advise.Participant("p1", "copilot", "gpt-6.1-terra"), advise.Participant("p2", "claude", "opus")]
+    C8 = {
+        "claim": "P2:C8", "verdict": "unsupported", "check": "Inspect the Set crypto policy block.",
+        "because": "The non-FIPS update task also requires the policy file to exist and policy management enabled.",
+    }  # fmt: skip
+    C8_REPLY = {
+        "claim": "P2:C8", "verdict": "correct", "reason": "The disproof names conditions that my claim left out.",
+        "corrected": "With default variables the role runs update-crypto-policies --set DEFAULT whenever "
+                     "/etc/crypto-policies/config exists and no line in it is exactly that policy name.",
+    }  # fmt: skip
+    C4 = {
+        "claim": "P1:C4", "verdict": "unsupported", "because": "The claim is marked Unsourced and has no source.",
+        "check": "Compare FUTURE.pol with DEFAULT.pol for min_rsa_size.",
+    }  # fmt: skip
+    C4_REPLY = {
+        "claim": "P1:C4", "verdict": "defend", "reason": "The upstream policy files specify the minimums.",
+        "evidence": 'https://gitlab.com/redhat-crypto/fedora-crypto-policies/-/raw/x/policies/FUTURE.pol: '
+                    '"min_dh_size = 3072 min_dsa_size = 3072 min_rsa_size = 3072"',
+    }  # fmt: skip
+    C29 = {
+        "claim": "P2:C29", "verdict": "disproved", "risk": "The count understates cross-role coordination.",
+        "because": "The changelog also describes coordination between chrony and timesyncd in 0.3.0.",
+        "instead": "At least two releases, 0.3.0 and 0.7.0, describe coordination between roles.", "evidence": "e",
+    }  # fmt: skip
+    C29_REPLY = {
+        "claim": "P2:C29", "verdict": "correct", "reason": "The disproof is right. The count is 2 of 10.",
+        "corrected": "Of the 10 releases after 0.1.0, two added coordination between independently selected roles.",
+        "count": {"events": 2, "of": 10},
+    }  # fmt: skip
+    INITIAL = {
+        "p1": {"base_rates": {"F3": {"none_found": "Only the changelog was searched."}}},
+        "p2": {"base_rates": {
+            "F3": {"events": 0, "of": 10, "rate": 0.0, "claim": "C26"},
+            "F9": {"events": 1, "of": 10, "rate": 0.1, "claim": "C29"},
+        }},
+    }  # fmt: skip
+
+    def build(self, root, p1_replies, p2_replies, command_replies=None):
+        challenges = {"p1": [self.C8, self.C29], "p2": [self.C4]}
+        checks = {
+            "p1": {},
+            "p2": {"C26": {"evidence": "quote-found", "command": {"status": "failed", "exit_code": 1}},
+                   "C29": {"evidence": "quote-found", "command": {"status": "passed"}}},
+        }  # fmt: skip
+        for member in self.PANEL:
+            (root / member.name).mkdir()
+            advise.write_json(root / member.name / "disproof.json", {"challenges": challenges[member.name]})
+            advise.write_json(root / member.name / "checks.json", {"results": checks[member.name]})
+        return {
+            "p1": {"replies": p1_replies, "base_rate_replies": {"F3": {"adopt": "P2:C26"}}},
+            "p2": {"replies": p2_replies, "command_replies": command_replies or {}},
+        }
+
+    def test_an_unsupported_claim_its_author_corrected_or_defended_with_found_quotes_is_not_open(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            final = self.build(root, [self.C4_REPLY], [self.C8_REPLY, self.C29_REPLY])
+            with mock.patch.object(advise, "url_quote_status", return_value="quote-found"):
+                found = advise.claim_statuses(root, self.PANEL, final)
+            self.assertEqual(found["P2:C8"]["status"], "corrected")
+            self.assertEqual(found["P2:C8"]["corrected_text"], self.C8_REPLY["corrected"])
+            self.assertEqual(found["P1:C4"]["status"], "defended")
+            with mock.patch.object(advise, "url_quote_status", return_value="quote-missing"):
+                self.assertEqual(advise.claim_statuses(root, self.PANEL, final)["P1:C4"]["status"], "open")
+            final["p1"]["replies"] = [self.C4_REPLY | {"evidence": "my reading"}]
+            self.assertEqual(advise.claim_statuses(root, self.PANEL, final)["P1:C4"]["status"], "open")
+
+    def test_a_corrected_base_rate_claim_shows_the_corrected_count(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            final = self.build(root, [], [self.C8_REPLY, self.C29_REPLY], {"C26": {"explained": "Grep exits 1."}})
+            status = advise.claim_statuses(root, self.PANEL, final)
+            text = advise.base_rate_text(self.PANEL[1], "F9", self.INITIAL, final, status)
+            self.assertEqual(text, "2 of 10 (P2:C29, corrected from 1 of 10)")
+        claims = {"P2": {"C29"}}
+        without = {"replies": [{k: v for k, v in self.C29_REPLY.items() if k != "count"}]}
+        with self.assertRaises(advise.AdviseError):
+            advise.validate_replies(without, {"P2:C29"}, claims, "p2", {"P2:C29"})
+        found = advise.validate_replies({"replies": [self.C29_REPLY]}, {"P2:C29"}, claims, "p2", {"P2:C29"})
+        self.assertEqual(found[0]["count"], {"events": 2, "of": 10})
+        with self.assertRaises(advise.AdviseError):
+            advise.validate_replies(
+                {"replies": [self.C29_REPLY | {"count": {"events": 11, "of": 10}}]}, {"P2:C29"}, claims, "p2"
+            )
+
+    def test_a_base_rate_whose_command_failed_is_blocked_until_explained(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            final = self.build(root, [], [self.C8_REPLY, self.C29_REPLY])
+            commands = advise.failed_commands(root, self.PANEL, final, self.INITIAL)
+            self.assertEqual(commands, {"P2:C26": None})
+            status = advise.claim_statuses(root, self.PANEL, final)
+            own = advise.base_rate_text(self.PANEL[1], "F3", self.INITIAL, final, status, commands)
+            self.assertEqual(own, "blocked: the command of P2:C26 failed and was not explained")
+            adopted = advise.base_rate_text(self.PANEL[0], "F3", self.INITIAL, final, status, commands)
+            self.assertIn("blocked", adopted)
+            final["p2"]["command_replies"] = {"C26": {"explained": "grep exits 1 when a release names none."}}
+            commands = advise.failed_commands(root, self.PANEL, final, self.INITIAL)
+            own = advise.base_rate_text(self.PANEL[1], "F3", self.INITIAL, final, status, commands)
+            self.assertEqual(own, "0 of 10 (P2:C26, command failed, explained)")
+        self.assertEqual(
+            advise.validate_command_replies({"command_replies": {"C26": {"blocked": "Cannot fix."}}}, {"C26"}, "p2"),
+            {"C26": {"blocked": "Cannot fix."}},
+        )
+        for bad in ({}, {"C26": {"explained": ""}}, {"C26": {"fixed": "x"}}, {"C26": "x"}):
+            with self.subTest(bad=bad), self.assertRaises(advise.AdviseError):
+                advise.validate_command_replies({"command_replies": bad}, {"C26"}, "p2")
+
+    def test_the_frame_may_skip_the_forecast_when_the_reader_controls_the_outcome(self):
+        frame = {"sub_questions": ["a?", "b?", "c?"], "forecast_skipped": "The reader maintains the repository."}
+        found = advise.validate_frame(frame, True)
+        self.assertEqual((found["forecast_skipped"], found["predictions"]), (frame["forecast_skipped"], []))
+        self.assertIn("Forecast: skipped", advise.format_frame(found))
+        for bad in (frame | {"predictions_deferred": "x"}, frame | {"forecast_skipped": 1}):
+            with self.subTest(bad=bad), self.assertRaises(advise.AdviseError):
+                advise.validate_frame(bad, True)
+        with self.assertRaises(advise.AdviseError):
+            advise.validate_frame(frame, False)
+
+    def test_an_excluded_address_is_denied_and_a_reply_citing_it_refused(self):
+        excluded = ["https://github.com/konstruktoid/ansible-collection-hardening/pull/160"]
+        with self.assertRaises(advise.AdviseError):
+            advise.refuse_excluded(
+                '{"source": "https://www.github.com/konstruktoid/ansible-collection-hardening/pull/160/files"}',
+                excluded, "p2",
+            )
+        advise.refuse_excluded("https://github.com/konstruktoid/ansible-collection-hardening/pull/16", excluded, "p2")
+        advise.refuse_excluded("https://docs.kernel.org/admin-guide/", excluded, "p2")
+        copilot = advise.panel_command(self.PANEL[0], "p", True, None, 1, excluded)
+        self.assertIn(f"--deny-url={excluded[0]}", copilot)
+        offline = advise.panel_command(self.PANEL[0], "p", False, None, 1, excluded)
+        self.assertNotIn(f"--deny-url={excluded[0]}", offline)
 
 
 if __name__ == "__main__":

@@ -10,6 +10,7 @@ See README.md for the method and ORCHESTRATION.md for operation and limits.
 from __future__ import annotations
 
 import argparse
+import collections
 import csv
 import datetime as dt
 import json
@@ -655,27 +656,30 @@ def validate_interactions(
     found = []
     for number, item in enumerate(items, 1):
         where = f"interaction {number}"
-        texts = _texts(item, ("mechanism", "precedence"), f"{label} {where}")
-        pair = item.get("settings")
-        if (
-            not isinstance(pair, list)
-            or len(pair) < 2
-            or not all(isinstance(name, str) and name.strip() for name in pair)
-            or len({setting_name(name) for name in pair}) < 2
-        ):
-            raise AdviseError(
-                f"{label} {where} must name at least two different settings, not one setting with and without "
-                "a value"
-            )
-        if item.get("effect") not in EFFECTS:
-            raise AdviseError(f"{label} {where}: effect must be one of {', '.join(EFFECTS)}")
+        fields = interaction_fields(item, f"{label} {where}")
         _evidence_claim(claims, item.get("claim"), where, label)
         if not claims[item["claim"]].get("load_bearing"):
             raise AdviseError(f"{label} {where} must cite a load-bearing claim, so that the others can attack it")
-        found.append({
-            **texts, "settings": [name.strip() for name in pair], "effect": item["effect"], "claim": item["claim"],
-        })  # fmt: skip
+        found.append({**fields, "claim": item["claim"]})
     return found
+
+
+def interaction_fields(item: Any, where: str) -> dict[str, Any]:
+    """Check one interaction's mechanism, precedence, settings and effect, without its claim."""
+    texts = _texts(item, ("mechanism", "precedence"), where)
+    pair = item.get("settings")
+    if (
+        not isinstance(pair, list)
+        or len(pair) < 2
+        or not all(isinstance(name, str) and name.strip() for name in pair)
+        or len({setting_name(name) for name in pair}) < 2
+    ):
+        raise AdviseError(
+            f"{where} must name at least two different settings, not one setting with and without a value"
+        )
+    if item.get("effect") not in EFFECTS:
+        raise AdviseError(f"{where}: effect must be one of {', '.join(EFFECTS)}")
+    return {**texts, "settings": [name.strip() for name in pair], "effect": item["effect"]}
 
 
 def validate_probabilities(
@@ -798,12 +802,14 @@ def validate_challenges(
 
 def validate_replies(
     data: dict[str, Any], expected: set[str], claims: dict[str, set[str]], label: str,
-    counted: set[str] = frozenset(),
+    counted: set[str] = frozenset(), restate: dict[str, int] | None = None,
 ) -> list[dict[str, Any]]:
     """Check that every disproved claim is answered once, and every defence names evidence.
 
-    A correction of a claim that is the model's own base rate gives the corrected count.
+    A correction of a claim that is the model's own base rate gives the corrected count, and a correction of a
+    claim its interactions cite re-states each of those interactions, in order.
     """
+    restate = restate or {}
     items = data.get("replies")
     if not isinstance(items, list) or not all(isinstance(item, dict) for item in items):
         raise AdviseError(f"{label} replies is not a list of objects")
@@ -825,7 +831,24 @@ def validate_replies(
         if verdict == "correct" and (item["claim"] in counted or "count" in item):
             events, total = _count(item.get("count"), f"{label} correction of {item['claim']}, a base rate, count")
             count = {"count": {"events": events, "of": total}}
-        replies.append({"claim": item["claim"], "verdict": verdict, **fields, **count})
+        restated = {}
+        if verdict == "correct" and item["claim"] in restate:
+            rows = item.get("interactions")
+            owed = restate[item["claim"]]
+            if not isinstance(rows, list) or len(rows) != owed:
+                raise AdviseError(
+                    f"{label} correction of {item['claim']} must re-state in interactions each of the {owed} "
+                    "interactions that cite it, in the order of your position, as the corrected claim makes them"
+                )
+            where = f"{label} correction of {item['claim']}, interaction"
+            restated = {
+                "interactions": [interaction_fields(row, f"{where} {number}") for number, row in enumerate(rows, 1)]
+            }
+        elif "interactions" in item:
+            raise AdviseError(
+                f"{label} on {item['claim']}: only a correction of a claim your interactions cite re-states them"
+            )
+        replies.append({"claim": item["claim"], "verdict": verdict, **fields, **count, **restated})
     return replies
 
 
@@ -1732,6 +1755,7 @@ class Ask(Flow):
             return checked(extract_json(text, key))
         except (AdviseError, cc.ClaimError) as error:
             print(f"  {member.name}: the reply cannot be used ({error}); asking once for a corrected one")
+            self._log_repair(member, phase, error)
             repair = (
                 f"{task}\nYour previous reply could not be used: {error}. It is in previous-reply.txt. "
                 "Reply again with the same content, corrected, as one valid JSON object. Do not research again."
@@ -1740,6 +1764,12 @@ class Ask(Flow):
                 member, f"{phase}-repair", repair, {**files, "previous-reply.txt": text}, False
             )
             return checked(extract_json(text, key))
+
+    def _log_repair(self, member: Participant, phase: str, error: Exception) -> None:
+        """Keep the error that made a reply unusable beside the repair session's own logs."""
+        logs = self.dir / ".logs"
+        logs.mkdir(mode=0o700, exist_ok=True)
+        (logs / f"{phase}-repair-{member.name}.reason").write_text(f"{error}\n", encoding="utf-8")
 
     def frame(self) -> None:
         """Have the first model propose sub-questions and predictions, then ask a person."""
@@ -1990,14 +2020,26 @@ class Ask(Flow):
                 f" The commands of {', '.join(sorted(failed))} failed the evidence check, and they back your base "
                 "rates: answer each in command_replies." if failed else " Give an empty command_replies."
             )
-            task = self._task(
-                "Reply", web=True, extra=f"Your own position is {self.label(member)}. {answer}{owing}{commands}"
+            cited = collections.Counter(
+                f"{self.label(member)}:{item['claim']}"
+                for item in read_json(folder / "initial.json").get("interactions") or []
             )
+            restate = {claim: cited[claim] for claim in sorted(expected) if cited[claim]}
+            restating = (
+                " If you correct any of "
+                + ", ".join(f"{claim} ({count} interactions)" for claim, count in restate.items())
+                + ", re-state those interactions in that reply's interactions." if restate else ""
+            )
+            task = self._task(
+                "Reply", web=True,
+                extra=f"Your own position is {self.label(member)}. {answer}{owing}{commands}{restating}",
+            )  # fmt: skip
 
             def accept(
-                data: dict[str, Any], member=member, expected=expected, owed=owed, counted=counted, failed=failed
+                data: dict[str, Any], member=member, expected=expected, owed=owed, counted=counted, failed=failed,
+                restate=restate,
             ) -> dict[str, Any]:
-                replies = validate_replies(data, expected, claims, member.name, counted)
+                replies = validate_replies(data, expected, claims, member.name, counted, restate)
                 return {"replies": replies, **validate_final(data, ids, claims, member.name, owed, failed)}
 
             final = self._reply(
@@ -2022,7 +2064,7 @@ class Ask(Flow):
                 "settings": settings_coverage(self.panel, initial, files["claim-status.json"])
             }
         interactions = {
-            self.label(m): read_json(path).get("interactions") or []
+            self.label(m): current_interactions(m, read_json(path), final[m.name])
             for m in self.panel
             if (path := self.dir / m.name / "initial.json").is_file()
         }
@@ -2030,16 +2072,19 @@ class Ask(Flow):
             files["interactions.json"] = interactions
         task = self._task("Summary", web=False)
         reply = self._session(self.panel[1], "summary", task, files, web=False)
+        skipped = bool(self._frame().get("forecast_skipped"))
         try:
-            text = extract_summary(reply)
+            text = extract_summary(reply, skipped)
         except AdviseError as error:
             print(f"  {self.panel[1].name}: the summary cannot be used ({error}); asking once for a corrected one")
+            self._log_repair(self.panel[1], "summary", error)
             repair = (
                 f"{task}\nYour previous summary could not be used: {error}. It is in previous-reply.txt. "
                 "Write it again, corrected, between <summary> and </summary>. Do not research again."
             )
             text = extract_summary(
-                self._session(self.panel[1], "summary-repair", repair, {**files, "previous-reply.txt": reply}, False)
+                self._session(self.panel[1], "summary-repair", repair, {**files, "previous-reply.txt": reply}, False),
+                skipped,
             )
         (self.dir / "summary.md").write_text(text + "\n", encoding="utf-8")
 
@@ -2065,7 +2110,7 @@ class Ask(Flow):
             )
         if frame["benchmarks"]:
             lines += render_settings(frame["benchmarks"], settings_coverage(self.panel, initial, status))
-        lines += render_interactions(self.panel, initial, status)
+        lines += render_interactions(self.panel, initial, status, final)
         lines += render_disproof(self.dir, self.panel, final)
         lines += ["## Unresolved Disagreement", ""]
         for member, spec in zip(self.panel, self.specs):
@@ -2084,7 +2129,7 @@ class Ask(Flow):
         print(f"\nResult: {self.dir / 'RESULT.md'}\n{cost_summary(self.dir / 'state.tsv')}")
 
 
-def extract_summary(reply: str) -> str:
+def extract_summary(reply: str, forecast_skipped: bool = False) -> str:
     """Take the summary from between its tags, so that narration around it never reaches the result."""
     found = re.findall(r"<summary>(.*?)</summary>", reply, flags=re.DOTALL)
     if len(found) != 1:
@@ -2094,6 +2139,8 @@ def extract_summary(reply: str) -> str:
         raise AdviseError("the summary is empty")
     if text.startswith(("{", "```json")):
         raise AdviseError("the summary is JSON, and it must be Markdown")
+    if forecast_skipped and re.search(r"^##\s+Forecast\b", text, flags=re.MULTILINE):
+        raise AdviseError("the frame skipped the forecast, so the summary has no ## Forecast section")
     return text
 
 
@@ -2294,26 +2341,47 @@ def _interaction_row(members: list[tuple[str, dict[str, Any], str]]) -> str:
     return "| " + " | ".join(_cell(cell) for cell in cells) + " |"
 
 
+def current_interactions(
+    member: Participant, initial: dict[str, Any], final: dict[str, Any] | None
+) -> list[dict[str, Any]]:
+    """A position's interactions, with those its author re-stated when correcting their claim replaced."""
+    label = Ask.label(member)
+    restated = {
+        reply["claim"]: iter(reply["interactions"])
+        for reply in (final or {}).get("replies") or []
+        if reply.get("interactions")
+    }
+    found = []
+    for item in initial.get("interactions") or []:
+        row = next(restated.get(f"{label}:{item['claim']}", iter(())), None)
+        found.append({**row, "claim": item["claim"], "restated": True} if row else item)
+    return found
+
+
 def render_interactions(
-    panel: list[Participant], initial: dict[str, dict[str, Any]], status: dict[str, dict[str, Any]]
+    panel: list[Participant], initial: dict[str, dict[str, Any]], status: dict[str, dict[str, Any]],
+    final: dict[str, dict[str, Any]] | None = None,
 ) -> list[str]:
     """List the groups of settings the models checked, one row for a group two positions both checked."""
     rows = []
     for member in panel:
         label = Ask.label(member)
-        for item in initial[member.name].get("interactions") or []:
+        for item in current_interactions(member, initial[member.name], (final or {}).get(member.name)):
             cited = f"{label}:{item['claim']}"
             state = status.get(cited, {}).get("status")
             if state == "withdrawn":
                 continue
-            rows.append((label, item, cited + (f" ({state})" if state else "")))
+            notes = [state] if state else []
+            notes += ["re-stated"] if item.get("restated") else []
+            rows.append((label, item, cited + (f" ({', '.join(notes)})" if notes else "")))
     if not rows:
         return []
     return [
         "## Interactions Checked", "",
         "Each group of settings that share a mechanism, which one takes precedence, and what the group does. "
         "`none` means the model looked and found no interaction. A group two positions both checked is one row "
-        "that cites both; where they differ, each precedence and effect is labelled.", "",
+        "that cites both; where they differ, each precedence and effect is labelled. A row marked re-stated is "
+        "its author's own wording after correcting the claim.", "",
         "| Mechanism | Settings | Precedence | Effect | Claim |", "|---|---|---|---|---|",
         *(_interaction_row(group) for group in merge_interactions(rows)), "",
     ]  # fmt: skip
@@ -2356,14 +2424,35 @@ def render_settings(benchmarks: list[str], rows: list[dict[str, Any]]) -> list[s
     return lines
 
 
-def defence_found(evidence: str, directory: Path) -> bool:
-    """Whether a defence quotes at least one page or saved source, and the check found every quote it gives."""
+def quote_statuses(evidence: str, directory: Path) -> list[str]:
+    """What the check found for each page or saved source the evidence quotes."""
     found = [url_quote_status(url, plain or curly) for url, plain, curly in URL_QUOTE.findall(evidence)]
     found += [
         saved_source_status(directory, position, name, plain or curly)
         for position, name, plain, curly in SAVED_SOURCE.findall(evidence)
     ]
+    return found
+
+
+def defence_found(evidence: str, directory: Path) -> bool:
+    """Whether a defence quotes at least one page or saved source, and the check found every quote it gives."""
+    found = quote_statuses(evidence, directory)
     return bool(found) and all(status in ("quote-found", "short-quote-found") for status in found)
+
+
+def quote_not_found(evidence: str, directory: Path) -> bool:
+    """Whether the evidence quotes a page or saved source in words the check did not find there."""
+    return any(status not in ("quote-found", "short-quote-found") for status in quote_statuses(evidence, directory))
+
+
+def counted_verdict(item: dict[str, Any], directory: Path) -> str:
+    """A disproof that rests on a quote the check did not find counts only as unsupported."""
+    if item["verdict"] == "disproved" and quote_not_found(item["evidence"], directory):
+        return "unsupported"
+    return item["verdict"]
+
+
+UNFOUND_QUOTE_CHECK = "Find the words this disproof quotes in the source it cites; the evidence check did not."
 
 
 def failed_commands(
@@ -2399,13 +2488,16 @@ def claim_statuses(
     for member in panel:
         for item in read_json(directory / member.name / "disproof.json")["challenges"]:
             if item["verdict"] != "stands":
-                attacks.setdefault(item["claim"], []).append({"by": Ask.label(member), **item})
+                counted = counted_verdict(item, directory)
+                attacks.setdefault(item["claim"], []).append(
+                    {"by": Ask.label(member), **item, "counted": counted}
+                )
     found: dict[str, dict[str, Any]] = {}
     for claim, items in attacks.items():
         replies = final[owner[claim.split(":")[0]]]["replies"]
         reply = next((reply for reply in replies if reply["claim"] == claim), None)
         answer = reply["verdict"] if reply else None
-        if any(item["verdict"] == "disproved" for item in items):
+        if any(item["counted"] == "disproved" for item in items):
             status = {"concede": "withdrawn", "correct": "corrected"}.get(answer, "contested")
         elif answer == "correct":
             status = "corrected"
@@ -2418,9 +2510,11 @@ def claim_statuses(
             "reply": answer,
             **({"corrected_text": reply["corrected"]} if answer == "correct" else {}),
             **({"corrected_count": reply["count"]} if reply and reply.get("count") else {}),
-            "disproved_by": [item["by"] for item in items if item["verdict"] == "disproved"],
-            "unsupported_by": [item["by"] for item in items if item["verdict"] == "unsupported"],
-            "checks_that_would_settle_it": [item["check"] for item in items if item["verdict"] == "unsupported"],
+            "disproved_by": [item["by"] for item in items if item["counted"] == "disproved"],
+            "unsupported_by": [item["by"] for item in items if item["counted"] == "unsupported"],
+            "checks_that_would_settle_it": [
+                item.get("check") or UNFOUND_QUOTE_CHECK for item in items if item["counted"] == "unsupported"
+            ],
         }
     return found
 
@@ -2439,7 +2533,8 @@ def render_disproof(
                 continue
             replies = final[owner[item["claim"].split(":")[0]]]["replies"]
             answer = next((reply for reply in replies if reply["claim"] == item["claim"]), None)
-            if item["verdict"] == "disproved":
+            counted = counted_verdict(item, directory)
+            if counted == "disproved":
                 disproved += 1
                 conceded += bool(answer and answer["verdict"] == "concede")
                 entries += [
@@ -2449,6 +2544,17 @@ def render_disproof(
                     f"- **Risk:** {_cell(item['risk'])}",
                     f"- **Evidence:** {_cell(item['evidence'])}",
                     *quoted_evidence(item["evidence"], directory),
+                ]  # fmt: skip
+            elif item["verdict"] == "disproved":
+                unsupported += 1
+                entries += [
+                    f"### {item['claim']}, disproved by {Ask.label(member)}, counted as unsupported", "",
+                    f"- **Because:** {_cell(item['because'])}",
+                    f"- **Instead:** {_cell(item['instead'])}",
+                    f"- **Risk:** {_cell(item['risk'])}",
+                    f"- **Evidence:** {_cell(item['evidence'])}",
+                    *quoted_evidence(item["evidence"], directory),
+                    f"- **Check that would settle it:** {UNFOUND_QUOTE_CHECK}",
                 ]  # fmt: skip
             else:
                 unsupported += 1
@@ -2471,7 +2577,8 @@ def render_disproof(
             entries.append("")
     return [
         "## Disproof", "",
-        f"{disproved} of {total} attempts to disprove a load-bearing claim succeeded in the attacker's view; "
+        f"{disproved} of {total} attempts to disprove a load-bearing claim succeeded in the attacker's view, "
+        "with every quote it cites found by the evidence check; "
         f"the claim's author conceded {conceded}. {unsupported} found only that the cited source does not "
         "establish the claim: such a claim stays open, and the check that would settle it is listed, unless "
         "its author corrected it or defended it with quotes the check found. "

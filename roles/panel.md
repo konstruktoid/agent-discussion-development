@@ -281,6 +281,9 @@ read the other positions and their disproofs, then give your final position.
   its weight with that text. `concede` only when the assertion itself fails: a conceded claim is
   withdrawn, and no coverage report or base rate may rest on it. When the corrected claim is one of your
   base rates, also give `count`, `{"events": 2, "of": 10}`: the table shows the corrected count.
+  When your interactions cite the corrected claim, the task line lists it: also give `interactions`,
+  each of those interactions in the order of your position, re-stated as the corrected claim makes them,
+  with `mechanism`, `settings`, `precedence` and `effect` and no `claim`. They replace the old rows.
 - `base_rate_replies` has one entry for each prediction where you found no base rate and another model
   found one; the task line lists them. `adopt` takes that model's count, naming its claim, or
   `not_adopted` gives the reason it does not fit. Leave it empty when none is listed.
@@ -329,7 +332,8 @@ before the first heading. If most of the final positions rest on guessing, say s
   them by impact and by how exposed a host with default variables is. A confirmed weakness, one whose
   claims are not `open`, `contested` or `withdrawn`, comes first and is never listed among the open
   claims. A recommendation that another setting in the collection undoes, per an interaction the
-  positions report in `interactions.json`, is not a recommendation: say what undoes it.
+  positions report in `interactions.json`, is not a recommendation: say what undoes it. A row there
+  with `restated` is its author's wording after correcting the claim; use it, not the old wording.
   How many positions hold a conclusion is not support for it; a conclusion with no checked claim
   behind it says so.
 - `## Forecast`, when the reader wants one and `frame.json` has no `forecast_skipped`: what the predictions together say. The script adds the

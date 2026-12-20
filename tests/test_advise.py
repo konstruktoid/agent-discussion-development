@@ -823,6 +823,30 @@ class SummaryTest(unittest.TestCase):
             self.assertEqual(sent["claim-status.json"], {})
 
 
+class SummaryInteractionsTest(unittest.TestCase):
+    def test_the_summary_gets_the_re_stated_interactions(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            ask = make_ask(temporary)
+            old = {"mechanism": "m", "settings": ["a", "b"], "precedence": "old", "effect": "cancels", "claim": "C1"}
+            new = {"mechanism": "m", "settings": ["a", "b"], "precedence": "new", "effect": "weakens"}
+            for member in ask.panel:
+                folder = Path(temporary) / member.name
+                folder.mkdir()
+                reply = {"claim": f"{ask.label(member)}:C1", "verdict": "correct", "reason": "r", "corrected": "c",
+                         "interactions": [new]}  # fmt: skip
+                advise.write_json(folder / "final.json", {"replies": [reply]})
+                advise.write_json(folder / "disproof.json", {"challenges": []})
+                advise.write_json(folder / "initial.json", {"interactions": [old]})
+            advise.write_json(Path(temporary) / "frame.json", FRAME)
+            sent = {}
+            with mock.patch.object(
+                ask, "_session", side_effect=lambda *a, **k: sent.update(a[3]) or "<summary>Summary.</summary>"
+            ):
+                ask.summary()
+            first = sent["interactions.json"][ask.label(ask.panel[0])][0]
+            self.assertEqual((first["precedence"], first["claim"], first["restated"]), ("new", "C1", True))
+
+
 class SummaryTextTest(unittest.TestCase):
     def test_only_the_tagged_block_is_the_summary(self):
         reply = "I have read the files and am writing the summary now.\n<summary>\nTwo settings.\n</summary>\nDone."
@@ -836,6 +860,14 @@ class SummaryTextTest(unittest.TestCase):
         ):
             with self.subTest(bad=bad), self.assertRaises(advise.AdviseError):
                 advise.extract_summary(bad)
+
+    def test_a_skipped_forecast_has_no_forecast_section_in_the_summary(self):
+        reply = "<summary>\n## Where the Evidence Points\n\nA.\n\n## Forecast\n\nB.\n</summary>"
+        self.assertIn("## Forecast", advise.extract_summary(reply))
+        with self.assertRaises(advise.AdviseError):
+            advise.extract_summary(reply, forecast_skipped=True)
+        plain = "<summary>Forecasting is hard.</summary>"
+        self.assertEqual(advise.extract_summary(plain, forecast_skipped=True), "Forecasting is hard.")
 
     def test_a_summary_without_tags_is_asked_for_once_more(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -856,6 +888,8 @@ class SummaryTextTest(unittest.TestCase):
                 ask.summary()
             self.assertEqual(asked, [("summary", False, False), ("summary-repair", False, True)])
             self.assertEqual((Path(temporary) / "summary.md").read_text(), "The answer.\n")
+            reason = Path(temporary) / ".logs" / f"summary-repair-{ask.panel[1].name}.reason"
+            self.assertIn("exactly one <summary>", reason.read_text())
 
 
 class DeferralTest(unittest.TestCase):
@@ -1189,6 +1223,35 @@ class SettingsTest(unittest.TestCase):
         with self.assertRaises(advise.AdviseError):
             advise.validate_replies(bad, {"P2:C4"}, claims, "p2")
 
+    def test_a_correction_of_a_claim_an_interaction_cites_re_states_the_interaction(self):
+        claims = {"P2": {"C4"}}
+        row = {"mechanism": "slab", "settings": ["slub_debug=P", "init_on_free=1"], "precedence": "p",
+               "effect": "weakens"}  # fmt: skip
+        reply = {"claim": "P2:C4", "verdict": "correct", "reason": "Not on 6.12.", "corrected": "Only before 6.12."}
+        found = advise.validate_replies(
+            {"replies": [reply | {"interactions": [row]}]}, {"P2:C4"}, claims, "p2", restate={"P2:C4": 1}
+        )
+        self.assertEqual(found[0]["interactions"], [row])
+        for bad in (reply, reply | {"interactions": [row, row]}, reply | {"interactions": [row | {"effect": "x"}]}):
+            with self.subTest(bad=bad), self.assertRaises(advise.AdviseError):
+                advise.validate_replies({"replies": [bad]}, {"P2:C4"}, claims, "p2", restate={"P2:C4": 1})
+        with self.assertRaises(advise.AdviseError):
+            advise.validate_replies({"replies": [reply | {"interactions": [row]}]}, {"P2:C4"}, claims, "p2")
+
+    def test_a_re_stated_interaction_replaces_the_old_row(self):
+        panel = [advise.Participant("p1", "copilot", "gpt-6"), advise.Participant("p2", "claude", "opus")]
+        old = {"mechanism": "slab", "settings": ["a", "b"], "precedence": "always", "effect": "cancels", "claim": "C4"}
+        kept = {"mechanism": "boot", "settings": ["c", "d"], "precedence": "c", "effect": "none", "claim": "C5"}
+        new = {"mechanism": "slab", "settings": ["a", "b"], "precedence": "before 6.12", "effect": "weakens"}
+        initial = {"p1": {}, "p2": {"interactions": [old, kept]}}
+        final = {"p1": {"replies": []}, "p2": {"replies": [{"claim": "P2:C4", "verdict": "correct",
+                                                             "interactions": [new]}]}}  # fmt: skip
+        status = {"P2:C4": {"status": "corrected"}}
+        text = "\n".join(advise.render_interactions(panel, initial, status, final))
+        self.assertIn("| slab | a, b | before 6.12 | weakens | P2:C4 (corrected, re-stated) |", text)
+        self.assertIn("| boot | c, d | c | none | P2:C5 |", text)
+        self.assertNotIn("always", text)
+
     def test_a_setting_the_collection_already_sets_is_listed_apart_from_the_candidates(self):
         panel = [advise.Participant("p1", "copilot", "gpt-6")]
         no = {"status": "not_required", "claim": "C1", "version": "v"}
@@ -1293,6 +1356,30 @@ class UnsupportedTest(unittest.TestCase):
                 text = "\n".join(shown)
                 self.assertIn("0 of 1 attempts to disprove", text)
                 self.assertIn("- **Check that would settle it:** Boot a 6.12 kernel.", text)
+
+    def test_a_disproof_whose_quote_the_check_did_not_find_counts_as_unsupported(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            panel = [advise.Participant("p1", "claude", "opus"), advise.Participant("p2", "copilot", "gpt-6")]
+            (root / "p1" / "sources").mkdir(parents=True)
+            (root / "p2").mkdir()
+            (root / "p1" / "sources" / "ab12.txt").write_text("The setting is off by default.")
+            attack = {
+                "claim": "P2:C1", "verdict": "disproved", "because": "b", "instead": "i", "risk": "r",
+                "evidence": 'positions/P1/sources/ab12.txt: "the setting is on by default"',
+            }  # fmt: skip
+            advise.write_json(root / "p1" / "disproof.json", {"challenges": [attack]})
+            advise.write_json(root / "p2" / "disproof.json", {"challenges": []})
+            final = {"p1": {"replies": []}, "p2": {"replies": []}}
+            found = advise.claim_statuses(root, panel, final)["P2:C1"]
+            text = "\n".join(advise.render_disproof(root, panel, final))
+        self.assertEqual(found["status"], "open")
+        self.assertEqual((found["disproved_by"], found["unsupported_by"]), ([], ["P1"]))
+        self.assertEqual(found["checks_that_would_settle_it"], [advise.UNFOUND_QUOTE_CHECK])
+        self.assertIn("0 of 1 attempts to disprove", text)
+        self.assertIn("1 found only", text)
+        self.assertIn("### P2:C1, disproved by P1, counted as unsupported", text)
+        self.assertIn("positions/P1/sources/ab12.txt (quote-missing)", text)
 
     def test_only_a_conceded_disproof_withdraws_a_claim(self):
         self.assertEqual(self.statuses("disproved", "concede")[0]["P2:C1"]["status"], "withdrawn")

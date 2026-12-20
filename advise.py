@@ -419,6 +419,16 @@ def validate_rebuttals(
     return rebuttals
 
 
+def validate_programs(claims: list[dict[str, Any]], label: str) -> None:
+    """Refuse a command whose program is not installed where the evidence check will run it."""
+    if missing := cc.missing_programs(claims, cc.sandbox_available()):
+        raise AdviseError(
+            f"{label}: {', '.join(missing)}, which is not installed where commands run "
+            f"({cc.SANDBOX_PATH if cc.sandbox_available() else 'PATH'}): "
+            "use an installed program such as grep, or leave the check out"
+        )
+
+
 def validate_draft(topic_dir: Path, name: str = "draft.md") -> None:
     """Check that the draft and the claims file agree with each other."""
     claims = {claim["id"]: claim for claim in cc.load_claims(topic_dir / "claims.json")}
@@ -434,6 +444,7 @@ def validate_draft(topic_dir: Path, name: str = "draft.md") -> None:
     }
     if unknown := sorted(cited - claims.keys()):
         raise AdviseError(f"{name} cites claims that do not exist: {', '.join(unknown)}")
+    validate_programs(list(claims.values()), name)
     if unused := sorted(
         claim_id
         for claim_id, claim in claims.items()
@@ -1828,6 +1839,7 @@ class Ask(Flow):
         combined = [*known, *added]
         raw = json.dumps({"claims": combined}).encode("utf-8")
         by_id = {claim["id"]: claim for claim in cc._parse_claims(raw, "claims.json")}
+        validate_programs(added, folder.name)
         result = {
             "probabilities": validate_probabilities(data, ids, folder.name),
             "base_rates": validate_base_rates(data, ids, by_id, folder.name),

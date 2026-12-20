@@ -51,6 +51,7 @@ Confirm = Callable[[str, list[str]], bool]
 
 # What a sandboxed command can read; the home directory, /run, /var and the environment are not here.
 SANDBOX_READABLE = ("/usr", "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/etc", "/sys")
+SANDBOX_PATH = "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 
 
 class ClaimError(ValueError):
@@ -388,7 +389,7 @@ def sandbox_argv(cwd: Path, argv: list[str]) -> list[str]:
     """Wrap a command in bubblewrap: read-only files, no network, no host environment, no processes."""
     wrapped = [
         "bwrap", "--unshare-all", "--die-with-parent", "--new-session", "--clearenv",
-        "--setenv", "PATH", "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
+        "--setenv", "PATH", SANDBOX_PATH,
         "--setenv", "HOME", "/tmp", "--setenv", "LANG", "C.UTF-8",
     ]  # fmt: skip
     for root in SANDBOX_READABLE:
@@ -413,6 +414,18 @@ def sandbox_available() -> bool:
         except (OSError, subprocess.TimeoutExpired):
             return False
     return done.returncode == 0
+
+
+def missing_programs(claims: list[dict[str, Any]], sandboxed: bool) -> list[str]:
+    """Name each claim whose command runs a program that is not installed where commands run."""
+    # Shell functions and aliases are not programs, and the sandbox sees only the system directories.
+    path = SANDBOX_PATH if sandboxed else None
+    missing = []
+    for claim in claims:
+        program = (claim.get("check") or {}).get("argv", [""])[0]
+        if program and "/" not in program and shutil.which(program, path=path) is None:
+            missing.append(f"{claim['id']} runs {program}")
+    return missing
 
 
 def run_check(

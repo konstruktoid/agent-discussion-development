@@ -44,4 +44,6 @@ A claim with neither `source` nor `check` must be `Unsourced`. Prefer `check` wh
 settle the claim, and above all for a load-bearing claim marked `Likely` or `Guessing`: that is the
 claim the reader most needs a way to verify. Each command runs in a sandbox with a read-only copy of the context, no network, and no
 environment, or after a person approves it, so write one that a reader can judge at a glance and
-that needs neither the network nor a file outside the context.
+that needs neither the network nor a file outside the context. Name a program installed in
+`/usr/local/bin`, `/usr/bin`, `/bin`, `/usr/sbin` or `/sbin`, such as `grep`: a shell function or alias, or
+a program installed elsewhere, does not exist there, and the claim is refused.

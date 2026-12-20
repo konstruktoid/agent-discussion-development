@@ -89,6 +89,21 @@ class ValidationTest(unittest.TestCase):
         with self.assertRaises(cc.ClaimError):
             self.load(claim(), claim())
 
+    def test_missing_program_is_named(self):
+        claims = [
+            claim(id="C1", check={"argv": ["rg", "x"]}),
+            claim(id="C2", check={"argv": ["grep", "x"]}),
+            claim(id="C3", check={"argv": ["/opt/tool"]}),
+            claim(id="C4"),
+        ]
+        with mock.patch.object(cc.shutil, "which", side_effect=lambda name, path: None if name == "rg" else name):
+            self.assertEqual(cc.missing_programs(claims, sandboxed=True), ["C1 runs rg"])
+
+    def test_sandbox_searches_only_its_own_path(self):
+        with mock.patch.object(cc.shutil, "which", return_value="/usr/bin/grep") as which:
+            cc.missing_programs([claim(check={"argv": ["grep"]})], sandboxed=True)
+        which.assert_called_once_with("grep", path=cc.SANDBOX_PATH)
+
 
 class SourceTest(unittest.TestCase):
     def resolve(self, address):

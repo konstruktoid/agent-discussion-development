@@ -168,6 +168,15 @@ class TopicTest(unittest.TestCase):
             with self.subTest(text=text), self.assertRaises(advise.AdviseError):
                 advise.validate_draft(self.topic)
 
+    def test_command_with_missing_program_is_refused(self):
+        claim = {"id": "C1", "text": "x", "confidence": "Certain", "load_bearing": True,
+                 "check": {"argv": ["rg", "x"]}}  # fmt: skip
+        advise.write_json(self.topic / "claims.json", {"claims": [claim]})
+        with mock.patch.object(advise.cc.shutil, "which", return_value=None), \
+                mock.patch.object(advise.cc, "sandbox_available", return_value=True):  # fmt: skip
+            with self.assertRaisesRegex(advise.AdviseError, "C1 runs rg, which is not installed"):
+                advise.validate_draft(self.topic)
+
     def test_packet_holds_no_review(self):
         with tempfile.TemporaryDirectory() as packet:
             advise.make_packet(self.topic, Path(packet))

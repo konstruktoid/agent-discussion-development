@@ -31,7 +31,11 @@ Each interface must already be signed in. The script does not handle credentials
 | `--with INTERFACE:MODEL` | A panel member. 2 to 4, all different. The first also writes the frame, and the second the summary. `auto` is refused. |
 | `--output forecast\|suggestion\|both` | Default `both`. |
 | `--context DIR` | Readable by every model. It must not contain `advice/` or lie inside this question's directory, or the models could read each other's positions. |
+| `--exclude-url URL` | An address the panel must not use, with everything under it; repeat for more. Every model is told, Copilot is also given `--deny-url`, and a reply that cites one is refused. Claude Code has no per-address block, so a Claude model can still read the page without citing it. |
 | `--max-lookups N`, `--max-usd N`, `--no-commit` | As for `run`. `--max-usd` applies to each Claude Code session; Copilot sessions have no enforced limit. |
+
+`ask.json` records the question, the output, the panel, and the excluded addresses. Resuming with a
+different output, panel, or excluded address stops the run and prints the options it was started with.
 
 The frame is shown in the terminal. Type `a` to accept it, `e` to edit `frame.json` in `$VISUAL` or
 `$EDITOR`, or `q` to stop and keep it. Without a terminal the run stops before any research.
@@ -86,7 +90,10 @@ and a 600 second limit. The script probes `bwrap` first. If it cannot create nam
 distributions restrict, each command is shown as its argument list and runs only after you type
 `yes`, as you, with your environment, and without a terminal none runs. In both cases `checks.json`
 records `approval` as `sandbox` or `person`. A command that needs the network or a file outside the
-context fails in the sandbox; a URL source is the way to check a web page.
+context fails in the sandbox; a URL source is the way to check a web page. A claim whose command names
+a program not installed in `/usr/local/bin`, `/usr/bin`, `/bin`, `/usr/sbin`, or `/sbin` is refused
+when the reply arrives, because a shell function, an alias, or a program in your home directory does
+not exist in the sandbox. Without bubblewrap your own `PATH` is checked instead.
 
 The number of refused tool calls is recorded per session and printed as a warning when it is not
 zero. In the earlier format the analyst's research was refused for a whole run before anyone noticed.
@@ -97,9 +104,10 @@ In a question's directory:
 
 | File | Written by | Committed |
 |------|------------|-----------|
-| `ask.json` | Script: the question, the output, and the panel | Yes |
+| `ask.json` | Script: the question, the output, the panel, and the excluded addresses | Yes |
 | `frame.json` | First model, then you | Yes |
-| `pN/position.md`, `pN/claims.json`, `pN/initial.json`, `pN/disproof.json`, `pN/final.json` | Script, from member N's replies | Yes |
+| `predictions.json` | First model, then you, only when the frame defers its predictions | Yes |
+| `pN/position.md`, `pN/claims.json`, `pN/initial.json`, `pN/estimate.json`, `pN/disproof.json`, `pN/final.json` | Script, from member N's replies | Yes |
 | `pN/checks.json` | Script | Yes |
 | `pN/sources/` | Script | No |
 | `summary.md` | Second model | Yes |
@@ -134,6 +142,13 @@ A commit covers the topic directory only, so other staged work is not included. 
 | `short-quote-found` | Only for evidence quoted in a disproof or reply: a phrase of 8 to 19 characters found as whole words. It is weaker than `quote-found`, which needs 20 characters. |
 | `unsourced` | The claim names no source. |
 
+A disproof whose evidence quotes a page or saved source in words the check did not find, for any
+status other than `quote-found` or `short-quote-found`, counts as `unsupported`, not `disproved`.
+`RESULT.md` gives the check that would settle it: find the quoted words in the cited source.
+
+Requests to one host are spaced at least 2 seconds apart. A `429` or `503` is retried up to three
+times, after the server's `Retry-After` or a doubling wait from 5 seconds, capped at 60.
+
 A command is `passed` when it exits 0 and its output contains `expect`, and otherwise `failed`. It is
 `not-run` when it needed approval and you did not give it.
 
@@ -162,8 +177,10 @@ It is an estimate: included credits and plan discounts are not considered.
 - Copilot's path restriction allows the system temporary directory by default. Only one session's copy
   exists there at a time, and sessions run one after another.
 - A reply that does not match the expected structure stops `run`. In `ask`, the model is asked once,
-  without web access, for a corrected reply, and a second failure stops the run. Transcripts are in
-  `.logs/`, and repeating the run repeats the failed session.
+  without web access, for a corrected reply, and a second failure stops the run. The error that
+  caused the repair is in `.logs/PHASE-repair-pN.reason`, the transcripts are in `.logs/`, and
+  repeating the run repeats the failed session. A summary with a `## Forecast` heading when the
+  frame skipped the forecast is repaired the same way.
 - The script guesses a model's family from its name, and warns when two look alike or one is unknown.
   It refuses only an identical one.
 - The disprove pass labels positions `P1`, `P2`, but a model may recognise its own style or another's.

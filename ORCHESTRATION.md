@@ -23,6 +23,7 @@ Each interface must already be signed in. The script does not handle credentials
 | `new TOPIC` | Creates `advice/TOPIC/CRITERIA.md`. |
 | `run TOPIC` | Runs every phase that has not completed, then writes `ADVICE.md`. |
 | `check TOPIC` | Fetches the sources again and repeats the checks, for a topic or a question's directory. No model is involved. Without `--context` it uses the one recorded by the run, and a run made without one runs its approved commands in a scratch directory again. It stops before rewriting anything when a claim has a file source and no context is known. A finished `ADVICE.md` or `RESULT.md` is rewritten with the new results. |
+| `summarize TOPIC` | Asks the summary's model again and rewrites `summary.md` and `RESULT.md` for a question's directory, leaving every earlier phase as it is. It stops when the question has not finished its replies. Without `--context` it uses the one recorded by the run. Takes `--max-usd` and `--no-commit`. |
 | `decide TOPIC applied\|rejected\|deferred` | Appends to `advice/DECISIONS.tsv`. `applied` requires `--url`. `--recheck` is always required. |
 | `report` | Totals the decisions and lists the topics whose recheck date has passed. |
 

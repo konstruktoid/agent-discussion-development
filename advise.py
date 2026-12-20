@@ -1899,6 +1899,19 @@ class Ask(Flow):
             print(f"  {self.dir / 'RESULT.md'} now shows these results")
         self.commit("evidence check")
 
+    def resummarize(self) -> None:
+        """Write the summary and the result again from the recorded replies, and nothing earlier."""
+        pending = self.pending()
+        first = self.PHASES.index("summary")
+        if pending and self.PHASES.index(pending[0]) < first:
+            raise AdviseError(f"{self.name} stopped at its {pending[0]} phase: finish it with 'advise.py ask'")
+        self.recall_context()
+        self.save_progress(completed=list(self.PHASES[:first]))
+        for phase in self.PHASES[first:]:
+            for path in self.stale(phase):
+                path.unlink(missing_ok=True)
+        self.all()
+
     def _positions(self) -> tuple[dict[str, Any], dict[str, set[str]], dict[str, set[str]]]:
         """Collect every position for a packet, with its claim names and load-bearing claims."""
         files: dict[str, Any] = {"frame.json": self._frame()}
@@ -2929,6 +2942,11 @@ def build_parser() -> argparse.ArgumentParser:
         parents=[topic, writes, reads],
         help="check the evidence of a topic or question again, without a model",
     )
+    commands.add_parser(
+        "summarize",
+        parents=[topic, writes, reads, limits],
+        help="write the summary and result of a question again from its recorded replies",
+    )
     decision = commands.add_parser(
         "decide", parents=[topic, writes], help="record what was done with the advice"
     )
@@ -2988,6 +3006,10 @@ def main() -> None:
                 load_ask(args.topic, args).check_again()
             else:
                 Run(args).check_again()
+        elif args.command == "summarize":
+            if not (ADVICE_DIR / args.topic / "ask.json").is_file():
+                raise AdviseError(f"{args.topic} is not a question from 'ask': there is no ask.json")
+            load_ask(args.topic, args).resummarize()
         elif args.command == "decide":
             decide(args)
         else:

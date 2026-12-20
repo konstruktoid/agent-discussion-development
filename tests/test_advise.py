@@ -788,6 +788,14 @@ class ResumeTest(unittest.TestCase):
 
 
 class SummaryTest(unittest.TestCase):
+    def test_summarize_refuses_a_question_that_stopped_before_its_replies(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            ask = make_ask(temporary)
+            advise.write_json(Path(temporary) / "frame.json", FRAME)
+            ask.mark("frame")
+            with self.assertRaisesRegex(advise.AdviseError, "stopped at its independent phase"):
+                ask.resummarize()
+
     def test_a_json_summary_is_refused(self):
         with tempfile.TemporaryDirectory() as temporary:
             ask = make_ask(temporary)
@@ -1634,6 +1642,31 @@ class AskFlowTest(unittest.TestCase):
             "## Where the Evidence Points\n\nAll.\n</summary>"
         )
         return advise.Reply(json.dumps(data) if data else summary)
+
+    def test_summarize_asks_again_for_the_summary_only(self):
+        parser = advise.build_parser()
+        panel = [item for spec in self.PANEL for item in ("--with", spec)]
+        args = parser.parse_args(["ask", "Will it rain?", *panel, "--no-commit"])
+        result = self.advice / "will-it-rain" / "RESULT.md"
+        with (
+            mock.patch.object(advise, "ADVICE_DIR", self.advice),
+            mock.patch.object(advise, "run_agent", self.reply),
+            mock.patch.object(advise, "cost_summary", return_value="Cost: 0"),
+            mock.patch.object(advise.cc, "fetch_url", return_value="Rain fell on 3 of 10 comparable days."),
+            mock.patch("sys.stdin") as stdin,
+            mock.patch("builtins.input", return_value="a"),
+            mock.patch("builtins.print"),
+        ):
+            stdin.isatty.return_value = True
+            advise.start_ask(args).all()
+            result.write_text("stale")
+            before = len(self.sessions)
+            again = parser.parse_args(["summarize", "will-it-rain", "--no-commit"])
+            ask = advise.load_ask(again.topic, again)
+            ask.resummarize()
+            self.assertEqual(ask.pending(), [])
+        self.assertEqual([(item["phase"], item["member"]) for item in self.sessions[before:]], [("summary", "p2")])
+        self.assertIn("Rain is likely.", result.read_text())
 
     def test_every_phase(self):
         parser = advise.build_parser()

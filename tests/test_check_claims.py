@@ -177,6 +177,55 @@ class SourceTest(unittest.TestCase):
                 cc.fetch_url("https://example.com/")
         self.assertIn(cc._PinnedHTTPSHandler, build.call_args.args)
 
+    def test_a_rate_limited_fetch_is_retried_after_the_wait_the_server_asks_for(self):
+        import email.message
+        import urllib.error
+
+        def limited(after):
+            headers = email.message.Message()
+            if after is not None:
+                headers["Retry-After"] = after
+            return urllib.error.HTTPError("https://example.com/", 429, "Too Many Requests", headers, None)
+
+        page = mock.MagicMock()
+        page.__enter__.return_value.read.return_value = b"the text"
+        page.__enter__.return_value.headers.get_content_type.return_value = "text/plain"
+        page.__enter__.return_value.headers.get_content_charset.return_value = "utf-8"
+        with (
+            mock.patch("urllib.request.build_opener") as build,
+            mock.patch("time.sleep") as sleep,
+            mock.patch.object(cc, "pace"),
+            self.resolve("93.184.216.34"),
+        ):
+            build.return_value.open.side_effect = [limited("2"), limited(None), page]
+            self.assertEqual(cc.fetch_url("https://example.com/"), "the text")
+            self.assertEqual([c.args[0] for c in sleep.call_args_list], [2.0, 10.0])
+            build.return_value.open.side_effect = [limited("600")] * cc.FETCH_ATTEMPTS
+            with self.assertRaises(cc.SourceError):
+                cc.fetch_url("https://example.com/")
+            self.assertEqual(sleep.call_args_list[-1].args[0], cc.MAX_RETRY_WAIT)
+            build.return_value.open.side_effect = urllib.error.HTTPError("u", 404, "Not Found", None, None)
+            sleep.reset_mock()
+            with self.assertRaises(cc.SourceError):
+                cc.fetch_url("https://example.com/")
+            sleep.assert_not_called()
+
+    def test_requests_to_one_host_are_spaced_and_other_hosts_are_not_held_up(self):
+        clock = [100.0]
+        with (
+            mock.patch.dict(cc._LAST_FETCH, clear=True),
+            mock.patch("time.monotonic", side_effect=lambda: clock[0]),
+            mock.patch("time.sleep", side_effect=lambda seconds: clock.__setitem__(0, clock[0] + seconds)) as sleep,
+        ):
+            cc.pace("raw.githubusercontent.com")
+            cc.pace("docs.kernel.org")
+            clock[0] += 0.5
+            cc.pace("raw.githubusercontent.com")
+            self.assertEqual([c.args[0] for c in sleep.call_args_list], [cc.HOST_SPACING - 0.5])
+            clock[0] += 10
+            cc.pace("raw.githubusercontent.com")
+            self.assertEqual(sleep.call_count, 1)
+
     def test_a_cut_off_response_is_a_source_error(self):
         import http.client
 

@@ -1006,6 +1006,8 @@ class SettingsTest(unittest.TestCase):
             [{**pair, "claim": "C3"}],
             [{**pair, "claim": "C9"}],
             [{**pair, "precedence": ""}],
+            [{**pair, "settings": ["slub_debug=P", "slub_debug"]}],
+            [{**pair, "settings": ["Page_Poison=1", "page_poison = 0"]}],
             [{k: v for k, v in pair.items() if k != "mechanism"}],
         ):
             with self.subTest(bad=bad), self.assertRaises(advise.AdviseError):
@@ -1180,6 +1182,35 @@ class SettingsTest(unittest.TestCase):
 
 class UnsupportedTest(unittest.TestCase):
     CLAIMS = {"P1": {"C1"}, "P2": {"C1", "C2"}}
+
+    def test_a_claim_the_check_could_not_confirm_cannot_stand(self):
+        stands = {"claim": "P2:C2", "verdict": "stands", "reason": "The cited source was unavailable."}
+        other = {"claim": "P2:C1", "verdict": "stands", "reason": "Held."}
+        expected = {"P2:C1", "P2:C2"}
+        with self.assertRaises(advise.AdviseError):
+            advise.validate_challenges({"challenges": [other, stands]}, expected, self.CLAIMS, "p1", {"P2:C2"})
+        unsupported = {"claim": "P2:C2", "verdict": "unsupported", "because": "Unreadable.", "check": "Read mm_init.c."}
+        found = advise.validate_challenges({"challenges": [other, unsupported]}, expected, self.CLAIMS, "p1", {"P2:C2"})
+        self.assertEqual(found[1]["verdict"], "unsupported")
+
+    def test_unverified_claims_are_those_without_a_found_quote_or_a_passed_command(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            ask = make_ask(Path(temporary), ("claude:opus", "copilot:gpt-6"))
+            claims = [
+                {"id": f"C{n}", "text": "t", "confidence": "Unsourced", "load_bearing": bearing}
+                for n, bearing in ((1, True), (2, True), (3, True), (4, False))
+            ]
+            results = {
+                "C1": {"evidence": "source-unreadable", "command": {"status": "none"}},
+                "C2": {"evidence": "quote-found", "command": {"status": "none"}},
+                "C3": {"evidence": "unsourced", "command": {"status": "passed"}},
+                "C4": {"evidence": "unsourced", "command": {"status": "none"}},
+            }
+            for member in ask.panel:
+                (ask.dir / member.name).mkdir()
+                advise.write_json(ask.dir / member.name / "claims.json", {"claims": claims})
+                advise.write_json(ask.dir / member.name / "checks.json", {"results": results})
+            self.assertEqual(ask.unverified_claims(), {"P1:C1", "P2:C1"})
 
     def test_unsupported_needs_the_reason_and_the_check_that_would_settle_it(self):
         unsupported = {
@@ -1451,14 +1482,16 @@ class AskFlowTest(unittest.TestCase):
                     {"claim": f"P{other}:C1", "verdict": "disproved", "because": "Too broad.",
                      "instead": "Narrower.", "risk": "Overreach.", "evidence": f"P{number}:C1"}
                     if other == 1 else
-                    {"claim": f"P{other}:C1", "verdict": "stands", "reason": "Tried; it held."}
+                    {"claim": f"P{other}:C1", "verdict": "unsupported", "because": "Unsourced.", "check": "Find one."}
                     for other in (1, 2, 3) if other != number
                 ],
             },
             "reply": {
                 "replies": [
                     {"claim": "P1:C1", "verdict": "defend", "reason": "Too narrow.", "evidence": "P1:C1"}
-                ] if number == 1 else [],
+                ] if number == 1 else [
+                    {"claim": f"P{number}:C1", "verdict": "concede", "reason": "Not established."}
+                ],
                 "position": "Final [P2:C1].", "probabilities": dict.fromkeys(IDS, 0.4),
                 "changed": f"Nothing, said {member.name}.", "unresolved": f"Doubt held by {member.name}.",
             },

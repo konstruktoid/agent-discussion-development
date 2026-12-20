@@ -624,6 +624,11 @@ def validate_settings(
     return settings
 
 
+def setting_name(text: str) -> str:
+    """A setting's name without its value, so that slub_debug=P and slub_debug count as one setting."""
+    return re.split(r"\s*[=:]\s*", text.strip(), maxsplit=1)[0].casefold()
+
+
 def validate_interactions(
     data: dict[str, Any], claims: dict[str, dict[str, Any]], label: str, required: bool
 ) -> list[dict[str, Any]]:
@@ -645,9 +650,12 @@ def validate_interactions(
             not isinstance(pair, list)
             or len(pair) < 2
             or not all(isinstance(name, str) and name.strip() for name in pair)
-            or len({name.strip() for name in pair}) < 2
+            or len({setting_name(name) for name in pair}) < 2
         ):
-            raise AdviseError(f"{label} {where} must name at least two different settings")
+            raise AdviseError(
+                f"{label} {where} must name at least two different settings, not one setting with and without "
+                "a value"
+            )
         if item.get("effect") not in EFFECTS:
             raise AdviseError(f"{label} {where}: effect must be one of {', '.join(EFFECTS)}")
         _evidence_claim(claims, item.get("claim"), where, label)
@@ -742,9 +750,13 @@ def validate_resolved(
 
 
 def validate_challenges(
-    data: dict[str, Any], expected: set[str], claims: dict[str, set[str]], label: str
+    data: dict[str, Any], expected: set[str], claims: dict[str, set[str]], label: str,
+    unverified: set[str] = frozenset(),
 ) -> list[dict[str, str]]:
-    """Check that every expected claim was attacked once, and every disproof names evidence."""
+    """Check that every expected claim was attacked once, and every disproof names evidence.
+
+    A claim the evidence check could not confirm, by a found quote or a passed command, cannot stand.
+    """
     items = data.get("challenges")
     if not isinstance(items, list) or not all(isinstance(item, dict) for item in items):
         raise AdviseError(f"{label} challenges is not a list of objects")
@@ -760,6 +772,11 @@ def validate_challenges(
         verdict = item.get("verdict")
         if not isinstance(verdict, str) or verdict not in VERDICTS:
             raise AdviseError(f"{label} verdict on {item['claim']} must be disproved or stands")
+        if verdict == "stands" and item["claim"] in unverified:
+            raise AdviseError(
+                f"{label} lets {item['claim']} stand, but the evidence check found neither its quote nor a passed "
+                "command: give unsupported with the check that would settle it, or disproved with evidence"
+            )
         fields = _texts(item, VERDICTS[verdict], f"{label} on {item['claim']}")
         for position, claim in REFERENCE.findall(fields.get("evidence", "")):
             if claim not in claims.get(position, set()):
@@ -1859,22 +1876,42 @@ class Ask(Flow):
             bearing[label] = {f"{label}:{claim['id']}" for claim in loaded if claim["load_bearing"]}
         return files, claims, bearing
 
+    def unverified_claims(self) -> set[str]:
+        """Load-bearing claims whose quote the evidence check did not find and whose command did not pass."""
+        found = set()
+        for member in self.panel:
+            label = self.label(member)
+            results = read_json(self.dir / member.name / "checks.json")["results"]
+            for claim in cc.load_claims(self.dir / member.name / "claims.json"):
+                result = results.get(claim["id"]) or {}
+                checked = result.get("evidence") == "quote-found" or result.get("command", {}).get("status") == "passed"
+                if claim["load_bearing"] and not checked:
+                    found.add(f"{label}:{claim['id']}")
+        return found
+
     def disprove(self) -> None:
         """Have each model try to disprove every load-bearing claim of the other positions."""
         files, claims, bearing = self._positions()
+        unverified = self.unverified_claims()
         for member in self.panel:
             folder, own = self.dir / member.name, self.label(member)
             if (folder / "disproof.json").is_file():
                 continue
             expected = set().union(*(names for label, names in bearing.items() if label != own))
+            unchecked = sorted(expected & unverified)
+            cannot_stand = (
+                f" The evidence check confirmed none of {', '.join(unchecked)}: none of them may stand." if unchecked
+                else ""
+            )
             task = self._task(
                 "Disprove", web=False,
-                extra=f"Your own position is {own}. Attack each of: {', '.join(sorted(expected)) or 'none'}.",
+                extra=f"Your own position is {own}. Attack each of: {', '.join(sorted(expected)) or 'none'}."
+                f"{cannot_stand}",
             )  # fmt: skip
             challenges = self._reply(
                 member, "disprove", task, files, False, "challenges",
                 lambda data, member=member, expected=expected: validate_challenges(
-                    data, expected, claims, member.name
+                    data, expected, claims, member.name, unverified
                 ),
             )  # fmt: skip
             write_json(folder / "disproof.json", {"challenges": challenges})

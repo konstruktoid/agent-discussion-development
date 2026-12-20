@@ -20,6 +20,7 @@ import socket
 import ssl
 import subprocess
 import tempfile
+import time
 import unicodedata
 import urllib.error
 import urllib.parse
@@ -30,6 +31,11 @@ from typing import Any
 
 CONFIDENCE = ("Certain", "Likely", "Guessing", "Unsourced")
 FETCH_TIMEOUT = 30
+FETCH_ATTEMPTS = 4
+MAX_RETRY_WAIT = 60
+RETRY_STATUSES = (429, 503)
+HOST_SPACING = 2.0
+_LAST_FETCH: dict[str, float] = {}
 COMMAND_TIMEOUT = 600
 MAX_SOURCE_BYTES = 20_000_000
 OUTPUT_TAIL = 2_000
@@ -307,6 +313,25 @@ def _pdf_to_text(body: bytes) -> str:
     return done.stdout.decode("utf-8", "replace")
 
 
+def retry_wait(header: str | None, attempt: int) -> float:
+    """Seconds to wait before asking a rate-limited server again: its Retry-After, or a doubling wait, capped."""
+    try:
+        wanted = float(header) if header else 5.0 * 2**attempt
+    except ValueError:
+        wanted = 5.0 * 2**attempt
+    return min(max(wanted, 0.0), MAX_RETRY_WAIT)
+
+
+def pace(host: str) -> None:
+    """Wait until HOST_SPACING seconds have passed since the last request to this host, so a burst is not limited."""
+    last = _LAST_FETCH.get(host)
+    if last is not None:
+        wait = last + HOST_SPACING - time.monotonic()
+        if wait > 0:
+            time.sleep(wait)
+    _LAST_FETCH[host] = time.monotonic()
+
+
 def fetch_url(url: str) -> str:
     """Download a page or PDF and return its text."""
     validate_url(url)
@@ -314,13 +339,21 @@ def fetch_url(url: str) -> str:
     request = urllib.request.Request(
         url, headers={"User-Agent": "agent-discussion-development claim checker"}
     )
-    try:
-        with opener.open(request, timeout=FETCH_TIMEOUT) as response:
-            body = response.read(MAX_SOURCE_BYTES + 1)
-            kind = response.headers.get_content_type()
-            charset = response.headers.get_content_charset() or "utf-8"
-    except (OSError, ValueError, http.client.HTTPException) as error:
-        raise SourceError(f"fetch failed: {error!r}") from error
+    host = (urllib.parse.urlsplit(url).hostname or "").casefold()
+    for attempt in range(FETCH_ATTEMPTS):
+        pace(host)
+        try:
+            with opener.open(request, timeout=FETCH_TIMEOUT) as response:
+                body = response.read(MAX_SOURCE_BYTES + 1)
+                kind = response.headers.get_content_type()
+                charset = response.headers.get_content_charset() or "utf-8"
+            break
+        except urllib.error.HTTPError as error:
+            if error.code not in RETRY_STATUSES or attempt == FETCH_ATTEMPTS - 1:
+                raise SourceError(f"fetch failed: {error!r}") from error
+            time.sleep(retry_wait(error.headers.get("Retry-After") if error.headers else None, attempt))
+        except (OSError, ValueError, http.client.HTTPException) as error:
+            raise SourceError(f"fetch failed: {error!r}") from error
     if len(body) > MAX_SOURCE_BYTES:
         raise SourceError("source is larger than the size limit")
     if kind == "application/pdf" or body.startswith(b"%PDF-"):

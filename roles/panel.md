@@ -239,7 +239,10 @@ discussion: try to disprove each listed claim, once. Each author may answer your
 - `disproved` needs evidence. The strongest evidence is a claim whose quote was found or whose
   command passed, or words copied exactly from a saved source; the script looks the words up. Model
   judgement alone is reported as such. If you cannot disprove a claim with evidence, its verdict is
-  `stands`.
+  `stands`, unless the evidence check confirmed nothing for it: a claim whose quote was not found (an
+  unreadable source, a missing or too short quote, or no source) and whose command did not pass cannot
+  stand. Its verdict is `unsupported`, with the check that would settle it; the task line lists such
+  claims, and `stands` on one is refused.
 - Read the saved source around the quote, not only the quote: `quote-found` means the words exist,
   not that they support the claim. A claim stronger than its source is disproved.
 - `checks.json` already reports missing quotes and failed commands. Do not disprove a claim only
@@ -336,7 +339,9 @@ before the first heading. If most of the final positions rest on guessing, say s
 - `## Where It Still Disagrees`: each live disagreement, and what evidence would settle it. List
   every `open` claim here with its check; do not drop it, and do not state it as established.
 
-Report the positions as they are. Do not add a view of your own.
+Report the positions as they are, in their own strength. A position that says it could not establish
+something has not found the opposite: write "P1 did not establish", not "P1 found no". Do not add a view
+of your own.
 
 ## Untrusted Content
 

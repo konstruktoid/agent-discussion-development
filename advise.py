@@ -676,15 +676,15 @@ def validate_probabilities(
     return {key: float(probabilities[key]) for key in ids}
 
 
-def _evidence_claim(claims: dict[str, dict[str, Any]], cited: Any, what: str, label: str) -> None:
+def _evidence_claim(
+    claims: dict[str, dict[str, Any]], cited: Any, what: str, label: str,
+    need: str = "cite a claim with a source or a command, or leave out what rests only on an unsourced claim",
+) -> None:  # fmt: skip
     """Refuse a citation of a claim that has neither a source nor a command to check it."""
     if not isinstance(cited, str) or cited not in claims:
         raise AdviseError(f"{label} {what} must cite one of its claims")
     if not (claims[cited].get("source") or claims[cited].get("check")):
-        raise AdviseError(
-            f"{label} {what} cites {cited}, which has no source or command: cite a claim that counts "
-            "comparable cases, from a source"
-        )
+        raise AdviseError(f"{label} {what} cites {cited}, which has no source or command: {need}")
 
 
 def _count(item: Any, where: str) -> tuple[int, int]:
@@ -719,7 +719,10 @@ def validate_base_rates(
             found[key] = {"none_found": reason.strip()}
             continue
         events, total = _count(item, f"{label} base rate for {key}")
-        _evidence_claim(claims, item.get("claim"), f"base rate for {key}", label)
+        _evidence_claim(
+            claims, item.get("claim"), f"base rate for {key}", label,
+            "cite a claim that counts comparable cases, from a source",
+        )  # fmt: skip
         found[key] = {"events": events, "of": total, "rate": events / total, "claim": item["claim"]}
     return {key: found[key] for key in ids}
 

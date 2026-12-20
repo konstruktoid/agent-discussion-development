@@ -1031,6 +1031,43 @@ class SettingsTest(unittest.TestCase):
         self.assertIn("| boot | a, b | a wins | cancels | P1:C1 |", text)
         self.assertNotIn("c, d", text)
 
+    def test_groups_two_positions_both_checked_are_one_row(self):
+        panel = [advise.Participant("p1", "copilot", "gpt-6"), advise.Participant("p2", "claude", "opus")]
+
+        def row(mechanism, settings, effect, claim):
+            return {"mechanism": mechanism, "settings": settings, "precedence": mechanism + " wins",
+                    "effect": effect, "claim": claim}  # fmt: skip
+
+        redirects = ["net.ipv4.conf.all.shared_media=1", "net.ipv4.conf.default.secure_redirects=0",
+                     "net.ipv4.conf.all.accept_redirects=0"]  # fmt: skip
+        initial = {
+            "p1": {"interactions": [
+                row("redirects", redirects, "overrides", "C9"),
+                row("core", ["kernel.core_pattern=|/bin/false", "kernel.core_uses_pid=1", "Storage=none"],
+                    "overrides", "C12"),
+            ]},
+            "p2": {"interactions": [
+                row("icmp", ["net.ipv4.conf.*.shared_media=1", "net.ipv4.conf.{all,default}.secure_redirects=0",
+                             "net.ipv4.conf.*.accept_redirects=0"], "cancels", "C14"),
+                row("dumps", ["kernel.core_pattern=|/bin/false", "fs.suid_dumpable=0", "coredump.conf Storage=none"],
+                    "overrides", "C24"),
+                row("writers", ["zz-main-hardening.conf", "kernel.core_pattern=|/bin/false"], "none", "C22"),
+            ]},
+        }  # fmt: skip
+        status = {"P2:C14": {"status": "corrected"}}
+        lines = [line for line in advise.render_interactions(panel, initial, status) if line.startswith("| ")][1:]
+        self.assertEqual(len(lines), 3)
+        self.assertIn(
+            "| redirects | " + ", ".join(redirects) + ", net.ipv4.conf.*.shared_media=1, "
+            "net.ipv4.conf.{all,default}.secure_redirects=0, net.ipv4.conf.*.accept_redirects=0 "
+            "| P1: redirects wins P2: icmp wins "
+            "| overrides (P1), cancels (P2) | P1:C9, P2:C14 (corrected) |",
+            lines,
+        )
+        self.assertIn("| overrides | P1:C12, P2:C24 |", lines[1])
+        self.assertIn("fs.suid_dumpable=0", lines[1])
+        self.assertIn("| writers | zz-main-hardening.conf", lines[2])
+
     def test_a_setting_needs_an_interaction_claim_and_the_distribution_default(self):
         found = advise.validate_settings(self.setting(), self.BENCHMARKS, self.CLAIMS, "p1")[0]
         self.assertEqual(found["interaction_claim"], "C1")

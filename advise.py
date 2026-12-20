@@ -2246,10 +2246,58 @@ def _default_text(item: dict[str, Any]) -> str:
     return f"{item['by']}: {item['status']}{detail}"
 
 
+def interaction_key(name: str) -> str:
+    """A setting's name without a leading file name and with conf.all.x, conf.default.x and conf.*.x as one."""
+    name = re.sub(r"^\S+\.conf\s+", "", setting_name(name))
+    return re.sub(r"\.conf\.(?:all|default|\*|\{[^}]*\})\.", ".conf.*.", name)
+
+
+def _same_group(first: set[str], second: set[str]) -> bool:
+    shared = len(first & second)
+    return shared >= 2 and 2 * shared >= min(len(first), len(second))
+
+
+def merge_interactions(rows: list[tuple[str, dict[str, Any], str]]) -> list[list[tuple[str, dict[str, Any], str]]]:
+    """Group rows from different positions that name mostly the same settings; one position's rows stay apart."""
+    groups: list[tuple[set[str], set[str], list[tuple[str, dict[str, Any], str]]]] = []
+    for row in rows:
+        label, item, _ = row
+        keys = {interaction_key(name) for name in item["settings"]}
+        for group_keys, labels, members in groups:
+            if label not in labels and _same_group(keys, group_keys):
+                group_keys |= keys
+                labels.add(label)
+                members.append(row)
+                break
+        else:
+            groups.append((keys, {label}, [row]))
+    return [members for _, _, members in groups]
+
+
+def _interaction_row(members: list[tuple[str, dict[str, Any], str]]) -> str:
+    settings: dict[str, str] = {}
+    for _, item, _ in members:
+        for name in item["settings"]:
+            settings.setdefault(name.casefold(), name)
+    if len(members) == 1:
+        precedence, effect = members[0][1].get("precedence", ""), members[0][1]["effect"]
+    else:
+        precedence = " ".join(f"{label}: {item.get('precedence', '')}" for label, item, _ in members)
+        effects = [item["effect"] for _, item, _ in members]
+        effect = effects[0] if len(set(effects)) == 1 else ", ".join(
+            f"{item['effect']} ({label})" for label, item, _ in members
+        )
+    cells = (
+        members[0][1].get("mechanism", ""), ", ".join(settings.values()), precedence, effect,
+        ", ".join(cited for _, _, cited in members),
+    )  # fmt: skip
+    return "| " + " | ".join(_cell(cell) for cell in cells) + " |"
+
+
 def render_interactions(
     panel: list[Participant], initial: dict[str, dict[str, Any]], status: dict[str, dict[str, Any]]
 ) -> list[str]:
-    """List the groups of settings each model checked, leaving out a group whose claim was withdrawn."""
+    """List the groups of settings the models checked, one row for a group two positions both checked."""
     rows = []
     for member in panel:
         label = Ask.label(member)
@@ -2258,19 +2306,16 @@ def render_interactions(
             state = status.get(cited, {}).get("status")
             if state == "withdrawn":
                 continue
-            note = f" ({state})" if state else ""
-            cells = (
-                item.get("mechanism", ""), ", ".join(item["settings"]), item.get("precedence", ""), item["effect"],
-                f"{cited}{note}",
-            )  # fmt: skip
-            rows.append("| " + " | ".join(_cell(cell) for cell in cells) + " |")
+            rows.append((label, item, cited + (f" ({state})" if state else "")))
     if not rows:
         return []
     return [
         "## Interactions Checked", "",
         "Each group of settings that share a mechanism, which one takes precedence, and what the group does. "
-        "`none` means the model looked and found no interaction.", "",
-        "| Mechanism | Settings | Precedence | Effect | Claim |", "|---|---|---|---|---|", *rows, "",
+        "`none` means the model looked and found no interaction. A group two positions both checked is one row "
+        "that cites both; where they differ, each precedence and effect is labelled.", "",
+        "| Mechanism | Settings | Precedence | Effect | Claim |", "|---|---|---|---|---|",
+        *(_interaction_row(group) for group in merge_interactions(rows)), "",
     ]  # fmt: skip
 
 

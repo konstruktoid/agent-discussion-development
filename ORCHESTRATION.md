@@ -143,6 +143,10 @@ A commit covers the topic directory only, so other staged work is not included. 
 | `short-quote-found` | Only for evidence quoted in a disproof or reply: a phrase of 8 to 19 characters found as whole words. It is weaker than `quote-found`, which needs 20 characters. |
 | `unsourced` | The claim names no source. |
 
+A disproof must give evidence the script can check: a quote from a page or saved source, or a claim
+whose quote was found or whose command passed. A disproof with neither, such as a path into the
+collection with a paraphrase, is refused and the member is asked once to repair it.
+
 A disproof whose evidence quotes a page or saved source in words the check did not find, for any
 status other than `quote-found` or `short-quote-found`, counts as `unsupported`, not `disproved`.
 `RESULT.md` gives the check that would settle it: find the quoted words in the cited source.

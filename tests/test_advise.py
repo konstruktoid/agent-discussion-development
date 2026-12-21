@@ -1328,6 +1328,7 @@ class UnsupportedTest(unittest.TestCase):
                 advise.write_json(ask.dir / member.name / "claims.json", {"claims": claims})
                 advise.write_json(ask.dir / member.name / "checks.json", {"results": results})
             self.assertEqual(ask.unverified_claims(), {"P1:C1", "P2:C1"})
+            self.assertEqual(ask.confirmed_claims(), {"P1:C2", "P1:C3", "P2:C2", "P2:C3"})
 
     def test_unsupported_needs_the_reason_and_the_check_that_would_settle_it(self):
         unsupported = {
@@ -1509,6 +1510,35 @@ class ChallengeTest(unittest.TestCase):
             with self.subTest(bad=bad), self.assertRaises(advise.AdviseError):
                 advise.validate_challenges({"challenges": bad}, expected, self.CLAIMS, "p1")
 
+    def test_a_disproof_needs_a_quote_or_a_confirmed_claim(self):
+        stands = {"claim": "P2:C1", "verdict": "stands", "reason": "Held."}
+        disproved = {
+            "claim": "P2:C2", "verdict": "disproved", "because": "b", "instead": "i", "risk": "r", "evidence": "",
+        }  # fmt: skip
+        expected = {"P2:C1", "P2:C2"}
+        for evidence in (
+            "P1:C1; roles/ufw/defaults/main.yml sets ufw_ports: [22].",
+            'https://example.com/doc "the exact words"',
+            "positions/P1/sources/abc.txt: “the exact words”",
+        ):
+            with self.subTest(evidence=evidence):
+                found = advise.validate_challenges(
+                    {"challenges": [stands, disproved | {"evidence": evidence}]}, expected, self.CLAIMS, "p1",
+                    confirmed={"P1:C1"},
+                )  # fmt: skip
+                self.assertEqual(found[1]["evidence"], evidence)
+        for evidence in (
+            "roles/ufw/defaults/main.yml sets ufw_ports: [22].",
+            "P2:C1 contradicts it.",
+            "positions/P1/sources/abc.txt says otherwise.",
+            "https://example.com/doc says otherwise.",
+        ):
+            with self.subTest(evidence=evidence), self.assertRaises(advise.AdviseError):
+                advise.validate_challenges(
+                    {"challenges": [stands, disproved | {"evidence": evidence}]}, expected, self.CLAIMS, "p1",
+                    confirmed={"P1:C1"},
+                )  # fmt: skip
+
 
 class ReplyStepTest(unittest.TestCase):
     CLAIMS = {"P1": {"C1", "C2"}, "P2": {"C1"}}
@@ -1621,7 +1651,7 @@ class AskFlowTest(unittest.TestCase):
             "disprove": {
                 "challenges": [
                     {"claim": f"P{other}:C1", "verdict": "disproved", "because": "Too broad.",
-                     "instead": "Narrower.", "risk": "Overreach.", "evidence": f"P{number}:C1"}
+                     "instead": "Narrower.", "risk": "Overreach.", "evidence": f"P{number}:C2"}
                     if other == 1 else
                     {"claim": f"P{other}:C1", "verdict": "unsupported", "because": "Unsourced.", "check": "Find one."}
                     for other in (1, 2, 3) if other != number
@@ -1731,8 +1761,9 @@ class AskFlowTest(unittest.TestCase):
             "- **Because:** Too broad.\n"
             "- **Instead:** Narrower.\n"
             "- **Risk:** Overreach.\n"
-            "- **Evidence:** P2:C1\n"
-            "  - P2:C1 (Unsourced, unsourced, command none): x\n"
+            "- **Evidence:** P2:C2\n"
+            "  - P2:C2 (Likely, quote-found, command none): Rain fell on 3 of 10 comparable days.\n"
+            "    > Rain fell on 3 of 10 comparable days\n"
             "- **Reply (defend):** Too narrow.\n"
             "- **Reply evidence:** P1:C1\n"
             "  - P1:C1 (Unsourced, unsourced, command none): x\n"

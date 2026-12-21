@@ -764,13 +764,23 @@ def validate_resolved(
     return {key: {"answer": items[key]["answer"], "claim": items[key]["claim"]} for key in ids if key in items}
 
 
+def checkable(evidence: str, confirmed: set[str]) -> bool:
+    """Whether evidence quotes a page or saved source, or cites a claim the evidence check confirmed."""
+    if URL_QUOTE.search(evidence):
+        return True
+    if any(plain or curly for _, _, plain, curly in SAVED_SOURCE.findall(evidence)):
+        return True
+    return any(f"{position}:{claim}" in confirmed for position, claim in REFERENCE.findall(evidence))
+
+
 def validate_challenges(
     data: dict[str, Any], expected: set[str], claims: dict[str, set[str]], label: str,
-    unverified: set[str] = frozenset(),
+    unverified: set[str] = frozenset(), confirmed: set[str] | None = None,
 ) -> list[dict[str, str]]:
     """Check that every expected claim was attacked once, and every disproof names evidence.
 
-    A claim the evidence check could not confirm, by a found quote or a passed command, cannot stand.
+    A claim the evidence check could not confirm, by a found quote or a passed command, cannot stand. Given
+    confirmed, a disproof's evidence must quote a page or saved source, or cite a claim in confirmed.
     """
     items = data.get("challenges")
     if not isinstance(items, list) or not all(isinstance(item, dict) for item in items):
@@ -796,6 +806,13 @@ def validate_challenges(
         for position, claim in REFERENCE.findall(fields.get("evidence", "")):
             if claim not in claims.get(position, set()):
                 raise AdviseError(f"{label} cites {position}:{claim}, which does not exist")
+        if verdict == "disproved" and confirmed is not None and not checkable(fields["evidence"], confirmed):
+            raise AdviseError(
+                f"{label} disproves {item['claim']} with nothing the script can check: quote a page as URL "
+                '"exact words" or a saved source as positions/Pn/sources/FILE: "exact words", or cite a claim '
+                f"the evidence check confirmed ({', '.join(sorted(confirmed)) or 'none'}); a path into the "
+                "collection alone is not checked, so without one of these give unsupported or stands"
+            )
         challenges.append({"claim": item["claim"], "verdict": verdict, **fields})
     return challenges
 
@@ -1931,23 +1948,30 @@ class Ask(Flow):
             bearing[label] = {f"{label}:{claim['id']}" for claim in loaded if claim["load_bearing"]}
         return files, claims, bearing
 
-    def unverified_claims(self) -> set[str]:
-        """Load-bearing claims whose quote the evidence check did not find and whose command did not pass."""
-        found = set()
+    def _claim_checks(self) -> dict[str, tuple[bool, bool]]:
+        """Each claim's label, with whether it is load-bearing and whether the check confirmed it."""
+        found = {}
         for member in self.panel:
             label = self.label(member)
             results = read_json(self.dir / member.name / "checks.json")["results"]
             for claim in cc.load_claims(self.dir / member.name / "claims.json"):
                 result = results.get(claim["id"]) or {}
                 checked = result.get("evidence") == "quote-found" or result.get("command", {}).get("status") == "passed"
-                if claim["load_bearing"] and not checked:
-                    found.add(f"{label}:{claim['id']}")
+                found[f"{label}:{claim['id']}"] = (claim["load_bearing"], checked)
         return found
+
+    def unverified_claims(self) -> set[str]:
+        """Load-bearing claims whose quote the evidence check did not find and whose command did not pass."""
+        return {name for name, (bearing, checked) in self._claim_checks().items() if bearing and not checked}
+
+    def confirmed_claims(self) -> set[str]:
+        """Claims, load-bearing or not, whose quote the evidence check found or whose command passed."""
+        return {name for name, (_, checked) in self._claim_checks().items() if checked}
 
     def disprove(self) -> None:
         """Have each model try to disprove every load-bearing claim of the other positions."""
         files, claims, bearing = self._positions()
-        unverified = self.unverified_claims()
+        unverified, confirmed = self.unverified_claims(), self.confirmed_claims()
         for member in self.panel:
             folder, own = self.dir / member.name, self.label(member)
             if (folder / "disproof.json").is_file():
@@ -1966,7 +1990,7 @@ class Ask(Flow):
             challenges = self._reply(
                 member, "disprove", task, files, False, "challenges",
                 lambda data, member=member, expected=expected: validate_challenges(
-                    data, expected, claims, member.name, unverified
+                    data, expected, claims, member.name, unverified, confirmed
                 ),
             )  # fmt: skip
             write_json(folder / "disproof.json", {"challenges": challenges})

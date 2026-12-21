@@ -236,12 +236,13 @@ discussion: try to disprove each listed claim, once. Each author may answer your
   and only a date, edition, count or wording is wrong, the verdict is `unsupported`, with the
   correction as the check. Never write an `instead` that repeats the claim's assertion: a claim that
   is disproved is withdrawn, and a true finding must not be lost over a detail.
-- `disproved` needs evidence. The strongest evidence is a claim whose quote was found or whose
-  command passed, or words copied exactly from a saved source; the script looks the words up. Model
-  judgement alone is reported as such. If you cannot disprove a claim with evidence, its verdict is
-  `stands`, unless the evidence check confirmed nothing for it: a claim whose quote was not found (an
-  unreadable source, a missing or too short quote, or no source) and whose command did not pass cannot
-  stand. Its verdict is `unsupported`, with the check that would settle it; the task line lists such
+- `disproved` needs evidence the script can check: a claim whose quote was found or whose command
+  passed, or words copied exactly from a page or a saved source; the script looks the words up. A
+  disproof with none of these is refused. A path into the collection with a paraphrase is not
+  checked: cite the confirmed claim that quotes that file. If you cannot disprove a claim with
+  evidence, its verdict is `stands`, unless the evidence check confirmed nothing for it: a claim
+  whose quote was not found (an unreadable source, a missing or too short quote, or no source) and
+  whose command did not pass cannot stand. Its verdict is `unsupported`, with the check that would settle it; the task line lists such
   claims, and `stands` on one is refused.
 - Read the saved source around the quote, not only the quote: `quote-found` means the words exist,
   not that they support the claim. A claim stronger than its source is disproved.

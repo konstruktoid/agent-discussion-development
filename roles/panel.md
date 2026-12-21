@@ -242,8 +242,8 @@ discussion: try to disprove each listed claim, once. Each author may answer your
   checked: cite the confirmed claim that quotes that file. If you cannot disprove a claim with
   evidence, its verdict is `stands`, unless the evidence check confirmed nothing for it: a claim
   whose quote was not found (an unreadable source, a missing or too short quote, or no source) and
-  whose command did not pass cannot stand. Its verdict is `unsupported`, with the check that would settle it; the task line lists such
-  claims, and `stands` on one is refused.
+  whose command did not pass cannot stand. Its verdict is `unsupported`, with the check that would
+  settle it; the task line lists such claims, and `stands` on one is refused.
 - Read the saved source around the quote, not only the quote: `quote-found` means the words exist,
   not that they support the claim. A claim stronger than its source is disproved.
 - `checks.json` already reports missing quotes and failed commands. Do not disprove a claim only
@@ -320,7 +320,9 @@ benchmark only when it is in that setting's `may_be_called_beyond`, and say "on 
 it is also in `beyond_on_mapping_only`; where `distribution_default` is `on` or `varies`, say the
 distribution already does it, whatever the collection sets; otherwise say the benchmark is
 unchecked for it. A setting with a `held_by` entry is already in the collection: it is not a candidate
-and no recommendation adopts it. `saved-source-checks.json` gives, for each source a disproof or a defence quotes, whether the quoted
+and no recommendation adopts it. Each value of a setting has its own entry, and `see_also` names the
+others: when one of those has `held_by`, say that the candidate changes a value the collection sets.
+`saved-source-checks.json` gives, for each source a disproof or a defence quotes, whether the quoted
 words are in it (`quote-found`), are in it as a short phrase too brief to tie the source to the claim
 (`short-quote-found`, weaker), or are not (`quote-missing`); a disproof or defence whose quote is
 missing is unchecked. You did not write the frame. A claim disproved with checked evidence, and not defended with

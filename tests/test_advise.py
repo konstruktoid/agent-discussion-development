@@ -1190,47 +1190,72 @@ class SettingsTest(unittest.TestCase):
         text = "\n".join(advise.render_settings(["CIS", "DISA"], list(rows.values())))
         self.assertIn("| one position has not checked |", text)
 
-    def test_a_setting_is_one_row_whatever_value_each_model_gives(self):
+    def coverage(self, first, second=()):
+        """Rows by name, for settings given as (name, CIS status) or (name, CIS status, held claim)."""
         panel = [advise.Participant("p1", "copilot", "gpt-6"), advise.Participant("p2", "claude", "opus")]
-        yes = {"status": "required", "claim": "C1", "version": "v"}
-        initial = {
-            "p1": {"settings": [{"name": "kernel.kptr_restrict=2", "coverage": {"CIS": yes}},
-                                {"name": "kernel.dmesg_restrict = 1", "coverage": {"CIS": yes}}]},
-            "p2": {"settings": [{"name": "kernel.kptr_restrict = 1", "coverage": {"CIS": yes}},
-                                {"name": "Kernel.dmesg_restrict", "coverage": {"CIS": yes}}]},
-        }  # fmt: skip
-        rows = advise.settings_coverage(panel, initial)
-        self.assertEqual([row["name"] for row in rows], [
-            "kernel.kptr_restrict=2 / kernel.kptr_restrict = 1", "kernel.dmesg_restrict = 1 / Kernel.dmesg_restrict",
-        ])  # fmt: skip
-        self.assertEqual([(row["disputed"], row["values_differ"]) for row in rows], [(True, True), (False, False)])
-        self.assertEqual([len(row["coverage"]["CIS"]) for row in rows], [2, 2])
 
-    def test_settings_named_before_a_colon_stay_apart(self):
-        panel = [advise.Participant("p1", "copilot", "gpt-6"), advise.Participant("p2", "claude", "opus")]
-        yes = {"status": "required", "claim": "C1", "version": "v"}
-        initial = {
-            "p1": {"settings": [{"name": "/tmp: noexec", "coverage": {"CIS": yes}}]},
-            "p2": {"settings": [{"name": "/tmp: nosuid", "coverage": {"CIS": yes}}]},
-        }  # fmt: skip
-        rows = advise.settings_coverage(panel, initial)
-        found = [(row["name"], row["disputed"]) for row in rows]
-        self.assertEqual(found, [("/tmp: noexec", False), ("/tmp: nosuid", False)])
+        def setting(name, status, held=None):
+            report = {"status": status, "claim": "C1", "version": "v"}
+            return {"name": name, "coverage": {"CIS": report}, **({"held": "yes", "held_claim": held} if held else {})}
 
-    def test_a_new_value_for_a_held_setting_stays_a_candidate(self):
-        panel = [advise.Participant("p1", "copilot", "gpt-6"), advise.Participant("p2", "claude", "opus")]
-        yes = {"status": "required", "claim": "C1", "version": "v"}
         initial = {
-            "p1": {"settings": [{"name": "kernel.kptr_restrict=1", "held": "yes", "held_claim": "C2",
-                                 "coverage": {"CIS": yes}}]},
-            "p2": {"settings": [{"name": "kernel.kptr_restrict=2", "coverage": {"CIS": yes}}]},
-        }  # fmt: skip
-        text = "\n".join(advise.render_settings(["CIS"], advise.settings_coverage(panel, initial)))
-        self.assertIn(
-            "| kernel.kptr_restrict=1 / kernel.kptr_restrict=2 (the collection already sets one: P1:C2) |", text
-        )
-        self.assertIn("| yes, the values differ |", text)
-        self.assertNotIn("- kernel.kptr_restrict", text)
+            "p1": {"settings": [setting(*item) for item in first]},
+            "p2": {"settings": [setting(*item) for item in second]},
+        }
+        return {row["name"]: row for row in advise.settings_coverage(panel, initial)}
+
+    def test_a_setting_name_and_value_are_told_apart(self):
+        for text, key in (
+            ("Kernel.kptr_restrict = 2", ("kernel.kptr_restrict", "2")),
+            ("kernel.kptr_restrict: 2", ("kernel.kptr_restrict", "2")),
+            ("PermitRootLogin: no", ("permitrootlogin", "no")),
+            ("slab_nomerge", ("slab_nomerge", "")),
+            ("/tmp: noexec", ("/tmp: noexec", "")),
+            ("sshd_config: PermitRootLogin no", ("sshd_config: permitrootlogin no", "")),
+            ("GRUB_CMDLINE_LINUX: audit=1", ("grub_cmdline_linux: audit", "1")),
+            ("/dev/userfaultfd root:root mode 0600", ("/dev/userfaultfd root:root mode 0600", "")),
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(advise.coverage_key(text), key)
+
+    def test_the_same_value_written_differently_is_one_row(self):
+        rows = self.coverage([("k.r=2", "not_required")], [("K.r: 2", "required")])
+        self.assertEqual(list(rows), ["k.r=2"])
+        self.assertTrue(rows["k.r=2"]["disputed"])
+        self.assertEqual(rows["k.r=2"]["may_be_called_beyond"], [])
+
+    def test_different_values_from_different_models_are_separate_disputed_rows(self):
+        rows = self.coverage([("k.r=2", "required"), ("other=1", "required")], [("k.r=1", "required")])
+        self.assertEqual({name: row["disputed"] for name, row in rows.items()},
+                         {"k.r=2": True, "k.r=1": True, "other=1": False})  # fmt: skip
+        self.assertEqual(list(rows), ["k.r=2", "k.r=1", "other=1"])
+        self.assertEqual(rows["k.r=2"]["see_also"], ["k.r=1"])
+
+    def test_a_name_without_a_value_is_compared_with_every_value(self):
+        rows = self.coverage([("k.r", "not_required")], [("k.r=2", "required")])
+        self.assertEqual([row["disputed"] for row in rows.values()], [True, True])
+        self.assertEqual(rows["k.r"]["may_be_called_beyond"], [])
+        agreed = self.coverage([("k.r", "required")], [("k.r=2", "required")])
+        self.assertEqual([row["disputed"] for row in agreed.values()], [False, False])
+
+    def test_no_value_is_beyond_a_benchmark_that_requires_the_setting(self):
+        rows = self.coverage([("k.o=on", "not_required")], [("k.o=1", "required")])
+        self.assertEqual(rows["k.o=on"]["may_be_called_beyond"], [])
+
+    def test_mount_options_of_one_path_do_not_dispute_each_other(self):
+        rows = self.coverage([("/tmp: noexec", "required")], [("/tmp: nosuid", "required")])
+        self.assertEqual([(row["disputed"], row["see_also"]) for row in rows.values()], [(False, []), (False, [])])
+
+    def test_a_new_value_for_a_held_setting_is_a_candidate_and_no_dispute(self):
+        held, new = ("k.r=1", "required", "C2"), ("k.r=2", "required")
+        for first, second in (([held], [new]), ([held, new], [])):
+            with self.subTest(second=second):
+                rows = self.coverage(first, second)
+                self.assertEqual((rows["k.r=1"]["held_by"], rows["k.r=2"]["held_by"]), (["P1:C2"], []))
+                self.assertEqual([row["disputed"] for row in rows.values()], [False, False])
+                text = "\n".join(advise.render_settings(["CIS"], list(rows.values())))
+                self.assertIn("| k.r=2 (see also k.r=1) |", text)
+                self.assertIn("- k.r=1 (P1:C2)", text)
 
     def test_a_report_on_a_withdrawn_claim_is_never_cited(self):
         panel = [advise.Participant("p1", "copilot", "gpt-6"), advise.Participant("p2", "claude", "opus")]
@@ -2114,10 +2139,25 @@ class ThirdRunTest(unittest.TestCase):
         for url in (
             "https://example.com", "https://www.example.com/a?b=1", "https://github.com/o/r?tab=1",
             "see https://github.com/o/r.", "https://github.com/o/r, and", "https://GitHub.com:443/o/r/b",
-            "x https://github.com/o/r\\nnext", "https://u@github.com/o/r",
+            "x https://github.com/o/r\\nnext", "https://u@github.com/o/r", "`https://github.com/o/r`",
+            "**https://github.com/o/r**", "_https://github.com/o/r_", "|https://github.com/o/r|",
+            "{https://github.com/o/r}", "https://github.com/o/r…", "`https://example.com`", "**https://example.com**",
+            "https://github.com//o/r", "https://github.com/o/%72", "https://github.com./o/r",
+            "https://github.com/x/../o/r", "HTTPS://github.com/o/r",
         ):  # fmt: skip
             with self.subTest(url=url), self.assertRaises(advise.AdviseError):
                 advise.refuse_excluded(url, ["example.com", "https://github.com/o/r/"], "p2")
+        for name in ("o/r2", "o/r-docs", "o/r.git", "o"):
+            url = f"https://github.com/{name}"
+            with self.subTest(url=url):
+                advise.refuse_excluded(url, ["https://github.com/o/r"], "p2")
+        topic = ["https://forum.example/view?t=5"]
+        for url in ("https://forum.example/view?t=52", "https://forum.example/view?t=6", "https://forum.example/view"):
+            with self.subTest(url=url):
+                advise.refuse_excluded(url, topic, "p2")
+        for url in ("https://forum.example/view?t=5&p=2", "`https://forum.example/view?t=5#p9`"):
+            with self.subTest(url=url), self.assertRaises(advise.AdviseError):
+                advise.refuse_excluded(url, topic, "p2")
         copilot = advise.panel_command(self.PANEL[0], "p", True, None, 1, excluded)
         self.assertIn(f"--deny-url={excluded[0]}", copilot)
         offline = advise.panel_command(self.PANEL[0], "p", False, None, 1, excluded)

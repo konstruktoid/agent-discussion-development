@@ -13,8 +13,10 @@ import argparse
 import collections
 import csv
 import datetime as dt
+import itertools
 import json
 import os
+import posixpath
 import re
 import shlex
 import shutil
@@ -24,6 +26,7 @@ import sys
 import tempfile
 import time
 import unicodedata
+import urllib.parse
 from dataclasses import dataclass
 from pathlib import Path
 from collections.abc import Callable
@@ -641,10 +644,18 @@ def setting_name(text: str) -> str:
     return re.split(r"\s*[=:]\s*", text.strip(), maxsplit=1)[0].casefold()
 
 
+# What holds settings rather than being one: a path, a configuration file, or the kernel command line.
+SETTING_HOLDER = re.compile(r"/\S*|\S+\.(?:conf|cfg|d)|\S+_config|grub_cmdline\S*", re.IGNORECASE)
+
+
 def coverage_key(text: str) -> tuple[str, str]:
-    """A proposed setting's name and value, split only at "=", so that /tmp: noexec and /tmp: nosuid stay apart."""
-    name, _, value = text.partition("=")
-    return " ".join(name.split()).casefold(), " ".join(value.split()).casefold()
+    """A proposed setting's name and value, from name=value or name: value; /tmp: noexec is all name."""
+    text = " ".join(text.split()).casefold()
+    for separator in re.finditer(r"\s*=\s*|\s*:\s+", text):
+        name = text[:separator.start()]
+        if not SETTING_HOLDER.fullmatch(name):
+            return name, text[separator.end():]
+    return text, ""
 
 
 def validate_interactions(
@@ -938,26 +949,29 @@ def validate_final(
     }  # fmt: skip
 
 
-WEB_ADDRESS = re.compile(r"https?://[^\s\"'<>)\]]+")
+WEB_ADDRESS = re.compile(r"https?://[^\s\"'<>)\]]+", re.IGNORECASE)
+# Text after an excluded address that makes it another address: r-docs, r2 and r.git, but not r. or r` or r**.
+CONTINUES = re.compile(r"[-._~]*[^\W_]")
 
 
-def _bare_url(url: str) -> str:
-    return re.sub(r"^(?:https?://)?(?:www\.)?", "", url.strip()).casefold()
-
-
-def _host_and_path(url: str) -> tuple[str, str]:
-    """A URL's host, without credentials or port, and its path, without query, escapes or trailing punctuation."""
-    bare = re.split(r"[?#\\]", _bare_url(url), maxsplit=1)[0].rstrip(".,;:!?'\"")
-    host, _, path = bare.partition("/")
-    host = re.sub(r"^www\.", "", host.rpartition("@")[2].partition(":")[0])
-    return host, path.rstrip("/")
+def _host_and_target(url: str) -> tuple[str, str]:
+    """A URL's host, without credentials or port, and its normalised path with any query, in lower case."""
+    bare = re.split(r"[#\\]", re.sub(r"^https?://", "", url.strip(), flags=re.IGNORECASE), maxsplit=1)[0]
+    address, mark, query = bare.partition("?")
+    authority, _, path = address.partition("/")
+    host = re.match(r"[\w.-]*", urllib.parse.unquote(authority).rpartition("@")[2]).group().casefold().rstrip("._-")
+    path = posixpath.normpath("/" + urllib.parse.unquote(path).lstrip("/"))
+    target = ("" if path == "/" else path) + mark + urllib.parse.unquote(query)
+    return host.removeprefix("www."), target.casefold()
 
 
 def under_url(url: str, prefix: str) -> bool:
-    """Whether a URL is on the prefix's host and at or below its path."""
-    host, path = _host_and_path(url)
-    prefix_host, prefix_path = _host_and_path(prefix)
-    return host == prefix_host and (not prefix_path or path == prefix_path or path.startswith(prefix_path + "/"))
+    """Whether a URL is the prefix or under it; anything that does not continue the prefix's last name counts."""
+    host, target = _host_and_target(url)
+    prefix_host, prefix_target = _host_and_target(prefix)
+    if host != prefix_host or not target.startswith(prefix_target):
+        return False
+    return not prefix_target or not CONTINUES.match(target[len(prefix_target):])
 
 
 def refuse_excluded(text: str, excluded: list[str], label: str) -> None:
@@ -2299,9 +2313,11 @@ def settings_coverage(
     """Merge the settings the models proposed: for each benchmark, who says required or not, and on what claim.
 
     A report whose claim was withdrawn is never cited: it becomes an unknown report that says its claim was
-    withdrawn. A corrected claim keeps its report.
+    withdrawn. A corrected claim keeps its report. Each value of a setting has its own row, and see_also names the
+    setting's other rows.
     """
-    merged: dict[str, dict[str, Any]] = {}
+    merged: dict[str, dict[str, dict[str, Any]]] = {}
+    proposers: dict[tuple[str, str], set[str]] = {}
 
     def withdrawn(member: Participant, claim: Any) -> bool:
         return (claim_status or {}).get(f"{Ask.label(member)}:{claim}", {}).get("status") == "withdrawn"
@@ -2309,12 +2325,13 @@ def settings_coverage(
     for member in panel:
         by = Ask.label(member)
         for item in initial[member.name].get("settings") or []:
-            row = merged.setdefault(
-                coverage_key(item["name"])[0],
-                {"names": [], "coverage": {}, "held_by": [], "interactions": [], "defaults": []},
+            name, value = coverage_key(item["name"])
+            row = merged.setdefault(name, {}).setdefault(
+                value,
+                {"name": item["name"], "coverage": {}, "held_by": [], "interactions": [], "defaults": []},
             )
-            if item["name"] not in row["names"]:
-                row["names"].append(item["name"])
+            if item.get("held") != "yes":
+                proposers.setdefault((name, value), set()).add(by)
             if item.get("held") == "yes" and not withdrawn(member, item["held_claim"]):
                 row["held_by"].append(f"{by}:{item['held_claim']}")
             if item.get("interaction_claim"):
@@ -2332,21 +2349,40 @@ def settings_coverage(
                 if entry.get("claim") and withdrawn(member, entry["claim"]):
                     report = {"by": by, "status": "unknown", "claim_withdrawn": True}
                 row["coverage"].setdefault(benchmark, []).append(report)
-    for row in merged.values():
-        values = {coverage_key(name)[1] for name in row["names"]} - {""}
-        row.update(
-            name=" / ".join(row["names"]), values_differ=len(values) > 1, disputed=len(values) > 1,
-            partly_checked=False, may_be_called_beyond=[], beyond_on_mapping_only=[],
-        )  # fmt: skip
-        for benchmark, reports in row["coverage"].items():
-            statuses = {report["status"] for report in reports}
-            row["disputed"] = row["disputed"] or {"required", "not_required"} <= statuses
-            row["partly_checked"] = row["partly_checked"] or ("unknown" in statuses and len(statuses) > 1)
-            if statuses == {"not_required"}:
-                row["may_be_called_beyond"].append(benchmark)
-                if all(report.get("evidence") == "mapping" for report in reports):
-                    row["beyond_on_mapping_only"].append(benchmark)
-    return list(merged.values())
+    for name, rows in merged.items():
+        for value, row in rows.items():
+            others = {other: found for other, found in rows.items() if other != value}
+            row.update(
+                disputed=False, partly_checked=False, may_be_called_beyond=[], beyond_on_mapping_only=[],
+                see_also=[found["name"] for found in others.values()],
+            )  # fmt: skip
+            for other, found in others.items():
+                if value and other:
+                    pairs = itertools.product(proposers.get((name, value), ()), proposers.get((name, other), ()))
+                    row["disputed"] = row["disputed"] or any(one != two for one, two in pairs)
+                else:
+                    row["disputed"] = row["disputed"] or _coverage_conflicts(row["coverage"], found["coverage"])
+            for benchmark, reports in row["coverage"].items():
+                statuses = {report["status"] for report in reports}
+                row["disputed"] = row["disputed"] or {"required", "not_required"} <= statuses
+                row["partly_checked"] = row["partly_checked"] or ("unknown" in statuses and len(statuses) > 1)
+                required_elsewhere = any(
+                    report["status"] == "required"
+                    for found in others.values() for report in found["coverage"].get(benchmark, [])
+                )  # fmt: skip
+                if statuses == {"not_required"} and not required_elsewhere:
+                    row["may_be_called_beyond"].append(benchmark)
+                    if all(report.get("evidence") == "mapping" for report in reports):
+                        row["beyond_on_mapping_only"].append(benchmark)
+    return [row for rows in merged.values() for row in rows.values()]
+
+
+def _coverage_conflicts(one: dict[str, list[dict[str, Any]]], two: dict[str, list[dict[str, Any]]]) -> bool:
+    """Whether two models disagree on whether a benchmark requires a setting, one of them naming no value."""
+    return any(
+        first["by"] != second["by"] and {first["status"], second["status"]} == {"required", "not_required"}
+        for benchmark in one.keys() & two.keys() for first in one[benchmark] for second in two[benchmark]
+    )  # fmt: skip
 
 
 def _report_text(report: dict[str, Any]) -> str:
@@ -2474,8 +2510,8 @@ def render_settings(benchmarks: list[str], rows: list[dict[str, Any]]) -> list[s
         "with the collection's settings | Disputed |",
         "|---|" + "---|" * (len(benchmarks) + 3),
     ]  # fmt: skip
-    held = [row for row in rows if row["held_by"] and not row["values_differ"]]
-    rows = [row for row in rows if not row["held_by"] or row["values_differ"]]
+    held = [row for row in rows if row["held_by"]]
+    rows = [row for row in rows if not row["held_by"]]
     for row in rows:
         cells = [
             "; ".join(_report_text(report) for report in row["coverage"].get(benchmark, [])) or "not reported"
@@ -2487,10 +2523,7 @@ def render_settings(benchmarks: list[str], rows: list[dict[str, Any]]) -> list[s
             for item in row["interactions"]
         ) or "not reported"
         flag = "yes" if row["disputed"] else "one position has not checked" if row["partly_checked"] else "no"
-        if row["values_differ"]:
-            flag += ", the values differ"
-        held_text = f" (the collection already sets one: {', '.join(row['held_by'])})" if row["held_by"] else ""
-        name = row["name"] + held_text
+        name = row["name"] + (f" (see also {', '.join(row['see_also'])})" if row["see_also"] else "")
         lines.append(f"| {_cell(name)} | " + " | ".join(cells) + f" | {defaults} | {interactions} | {flag} |")
     lines.append("")
     if held:

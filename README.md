@@ -31,7 +31,7 @@ reviewers have read blind.
 | `--with INTERFACE:MODEL` | A panel member: `claude:MODEL` or `copilot:MODEL`. Give 2 to 4 different models; `MODEL_A` and `MODEL_B` in the example must differ. Three from different families are recommended, and the script warns otherwise. |
 | `--output forecast\|suggestion\|both` | What the result holds. Default `both`. `suggestion` has no predictions. |
 | `--context DIR` | A directory the question is about. Every model can read it. |
-| `--exclude-url URL` | An address the panel must not use, with everything under it; repeat for more. Every model is told; Copilot is also given `--deny-url`; a reply that cites one is refused. Claude Code has no per-address block, so a Claude model can still read it without citing it. |
+| `--exclude-url URL` | An address the panel must not use, with everything under it on the same host (`example.com/a` covers `example.com/a/b`, not `example.com/ab` or `example.com.au`); repeat for more. Every model is told; Copilot is also given `--deny-url`; a reply that cites one is refused. Claude Code has no per-address block, so a Claude model can still read it without citing it. |
 
 The directory is `advice/` plus the question in lower case with hyphens, for example
 `advice/what-is-the-future-of-linux-security/`. Repeat the same command to resume a stopped run.

@@ -641,6 +641,12 @@ def setting_name(text: str) -> str:
     return re.split(r"\s*[=:]\s*", text.strip(), maxsplit=1)[0].casefold()
 
 
+def setting_value(text: str) -> str:
+    """A setting's value without its name, or empty when it names none."""
+    parts = re.split(r"\s*[=:]\s*", text.strip(), maxsplit=1)
+    return " ".join(parts[1].split()).casefold() if len(parts) > 1 else ""
+
+
 def validate_interactions(
     data: dict[str, Any], claims: dict[str, dict[str, Any]], label: str, required: bool
 ) -> list[dict[str, Any]]:
@@ -881,7 +887,8 @@ def validate_base_rate_replies(
         )
     found = {}
     for key, item in items.items():
-        if isinstance(item, dict) and set(item) == {"adopt"} and item["adopt"] in owed[key]:
+        if isinstance(item, dict) and set(item) == {"adopt"} and isinstance(item["adopt"], str) \
+                and item["adopt"] in owed[key]:
             found[key] = {"adopt": item["adopt"]}
         elif isinstance(item, dict) and set(item) == {"not_adopted"} and isinstance(item["not_adopted"], str) \
                 and item["not_adopted"].strip():
@@ -938,11 +945,19 @@ def _bare_url(url: str) -> str:
     return re.sub(r"^(?:https?://)?(?:www\.)?", "", url.strip()).casefold()
 
 
+def under_url(url: str, prefix: str) -> bool:
+    """Whether a URL is on the prefix's host and at or below its path."""
+    host, _, path = re.split(r"[?#]", _bare_url(url), maxsplit=1)[0].partition("/")
+    prefix_host, _, prefix_path = re.split(r"[?#]", _bare_url(prefix), maxsplit=1)[0].partition("/")
+    prefix_path = prefix_path.rstrip("/")
+    return host == prefix_host and (not prefix_path or path == prefix_path or path.startswith(prefix_path + "/"))
+
+
 def refuse_excluded(text: str, excluded: list[str], label: str) -> None:
     """Refuse a reply that cites a URL the person excluded, so a test question cannot lean on its own answer."""
     for url in WEB_ADDRESS.findall(text):
         for prefix in excluded:
-            if _bare_url(url).startswith(_bare_url(prefix)):
+            if under_url(url, prefix):
                 raise AdviseError(f"{label} cites {url}, which is under the excluded {prefix}: do not use it")
 
 
@@ -979,13 +994,17 @@ def write_json(path: Path, data: Any) -> None:
 def commit(root: Path, path: Path, message: str) -> None:
     """Commit one path and leave anything else the operator has staged alone.
 
-    Nothing is committed when git ignores the path, and command output is never committed.
+    When git ignores the path, only files the operator already tracks are committed. Command output and logs are
+    never committed.
     """
     git = ["git", "-C", str(root)]
-    if subprocess.run([*git, "check-ignore", "-q", "--", str(path)], check=False).returncode == 0:
-        print(f"not committed: git ignores {path}; to keep it in history, add it with git add -f")
+    excluded = [f":(exclude,glob)**/{cc.COMMAND_OUTPUT}", ":(exclude,glob)**/.logs/**"]
+    ignored = subprocess.run([*git, "check-ignore", "--no-index", "-q", "--", str(path)], check=False).returncode == 0
+    tracked = subprocess.run([*git, "ls-files", "--", str(path)], check=True, capture_output=True, text=True).stdout
+    if ignored and not tracked:
+        print(f"not committed: git ignores {path}; to keep a file in history, add that file by name with git add -f")
         return
-    subprocess.run([*git, "add", "--", str(path), f":(exclude,glob)**/{cc.COMMAND_OUTPUT}"], check=True)
+    subprocess.run([*git, "add", *(["-u"] if ignored else []), "--", str(path), *excluded], check=True)
     if subprocess.run(
         [*git, "diff", "--cached", "--quiet", "--", str(path)], check=False
     ).returncode:
@@ -1232,17 +1251,21 @@ class Flow:
         elif "context" not in self.progress():
             self.save_progress(context=None)
 
-    def recall_context(self) -> None:
-        """Use the recorded context when none was given, and stop if a check needs one."""
-        progress = self.progress()
-        recorded = progress.get("context")
+    def use_recorded_context(self) -> None:
+        """Use the context an earlier run recorded when none was given."""
+        recorded = self.progress().get("context")
         if not self.context and recorded:
             self.context = (ROOT / recorded).resolve()
             if not self.context.is_dir():
                 raise AdviseError(f"the recorded context {recorded} does not exist: pass --context")
-            print(f"check: using the recorded context {recorded}")
+            print(f"using the recorded context {recorded}")
+
+    def recall_context(self) -> None:
+        """Use the recorded context when none was given, and stop if a check needs one."""
+        self.use_recorded_context()
         if self.context:
             return
+        progress = self.progress()
         # A run recorded as having no context ran its commands in a scratch directory, and can again.
         scratch = "context" in progress
         for path in self.claim_files():
@@ -1264,6 +1287,7 @@ class Flow:
         pending = self.pending()
         if not pending:
             return
+        self.use_recorded_context()
         self.remember_context()
         recorded = set(self.completed())
         # Partial work is kept only when no phase from here on was ever recorded as complete.
@@ -2279,9 +2303,11 @@ def settings_coverage(
         by = Ask.label(member)
         for item in initial[member.name].get("settings") or []:
             row = merged.setdefault(
-                item["name"].casefold(),
-                {"name": item["name"], "coverage": {}, "held_by": [], "interactions": [], "defaults": []},
+                setting_name(item["name"]),
+                {"names": [], "coverage": {}, "held_by": [], "interactions": [], "defaults": []},
             )
+            if item["name"] not in row["names"]:
+                row["names"].append(item["name"])
             if item.get("held") == "yes" and not withdrawn(member, item["held_claim"]):
                 row["held_by"].append(f"{by}:{item['held_claim']}")
             if item.get("interaction_claim"):
@@ -2300,7 +2326,11 @@ def settings_coverage(
                     report = {"by": by, "status": "unknown", "claim_withdrawn": True}
                 row["coverage"].setdefault(benchmark, []).append(report)
     for row in merged.values():
-        row.update(disputed=False, partly_checked=False, may_be_called_beyond=[], beyond_on_mapping_only=[])
+        values = {setting_value(name) for name in row["names"]} - {""}
+        row.update(
+            name=" / ".join(row["names"]), values_differ=len(values) > 1, disputed=len(values) > 1,
+            partly_checked=False, may_be_called_beyond=[], beyond_on_mapping_only=[],
+        )  # fmt: skip
         for benchmark, reports in row["coverage"].items():
             statuses = {report["status"] for report in reports}
             row["disputed"] = row["disputed"] or {"required", "not_required"} <= statuses

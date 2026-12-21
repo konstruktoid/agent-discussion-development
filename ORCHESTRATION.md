@@ -32,7 +32,7 @@ Each interface must already be signed in. The script does not handle credentials
 | `--with INTERFACE:MODEL` | A panel member. 2 to 4, all different. The first also writes the frame, and the second the summary. `auto` is refused. |
 | `--output forecast\|suggestion\|both` | Default `both`. |
 | `--context DIR` | Readable by every model. It must not contain `advice/` or lie inside this question's directory, or the models could read each other's positions. |
-| `--exclude-url URL` | An address the panel must not use, with everything under it; repeat for more. Every model is told, Copilot is also given `--deny-url`, and a reply that cites one is refused. Claude Code has no per-address block, so a Claude model can still read the page without citing it. |
+| `--exclude-url URL` | An address the panel must not use, with everything under it on the same host (`example.com/a` covers `example.com/a/b`, not `example.com/ab` or `example.com.au`); repeat for more. Every model is told, Copilot is also given `--deny-url`, and a reply that cites one is refused. Claude Code has no per-address block, so a Claude model can still read the page without citing it. |
 | `--max-lookups N`, `--max-usd N`, `--no-commit` | As for `run`. `--max-usd` applies to each Claude Code session; Copilot sessions have no enforced limit. |
 
 `ask.json` records the question, the output, the panel, and the excluded addresses. Resuming with a
@@ -130,7 +130,7 @@ In `advice/TOPIC/`:
 | `progress.json` | Script, the phases that completed and the context directory, relative to the repository | Yes |
 | `.logs/` | Script. Full transcripts, mode 0700. | No |
 
-A commit covers the topic directory only, so other staged work is not included. `advice/` is in `.gitignore`: a question's files are not committed unless you add them with `git add -f`, because they can cite unofficial copies of benchmarks. Command output is written to `command-output.json`, which is never committed.
+A commit covers the topic directory only, so other staged work is not included. `advice/` is in `.gitignore`: a question's files are not committed, because they can cite unofficial copies of benchmarks. To keep one in history, add that file by name with `git add -f`; later phases then commit changes to the files you added and nothing else. Command output is written to `command-output.json`, and logs to `.logs/`; neither is ever committed, so do not add them. A resumed `ask` or `run` without `--context` uses the context the first run recorded.
 
 ## Checks
 

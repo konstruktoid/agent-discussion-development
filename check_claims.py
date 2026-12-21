@@ -14,6 +14,7 @@ import html.parser
 import http.client
 import ipaddress
 import json
+import math
 import re
 import shutil
 import socket
@@ -237,6 +238,8 @@ def _resolve_public(host: str, port: int, direct: bool = False) -> str | None:
     """
     try:
         found = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    except UnicodeError as error:
+        raise SourceError(f"{host} is not a valid host name") from error
     except OSError as error:
         # Behind a proxy, the proxy resolves the name and this host may not.
         if not direct and urllib.request.getproxies().get("https"):
@@ -319,6 +322,8 @@ def retry_wait(header: str | None, attempt: int) -> float:
     try:
         wanted = float(header) if header else 5.0 * 2**attempt
     except ValueError:
+        wanted = 5.0 * 2**attempt
+    if not math.isfinite(wanted):
         wanted = 5.0 * 2**attempt
     return min(max(wanted, 0.0), MAX_RETRY_WAIT)
 

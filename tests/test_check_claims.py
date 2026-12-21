@@ -110,6 +110,16 @@ class SourceTest(unittest.TestCase):
         entry = (socket.AF_INET, socket.SOCK_STREAM, 6, "", (address, 443))
         return mock.patch("socket.getaddrinfo", return_value=[entry])
 
+    def test_an_invalid_host_name_is_an_unreadable_source(self):
+        for url in ("https://a..example.com/x", "https://" + "a" * 70 + ".com/x"):
+            with self.subTest(url=url), self.assertRaises(cc.SourceError):
+                cc.validate_url(url)
+
+    def test_a_retry_after_that_is_not_a_finite_number_is_ignored(self):
+        for header in ("nan", "inf", "-inf"):
+            with self.subTest(header=header):
+                self.assertEqual(cc.retry_wait(header, 0), 5.0)
+
     def test_only_https_without_credentials(self):
         for url in (
             "http://example.com/",

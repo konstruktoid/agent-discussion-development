@@ -356,6 +356,19 @@ class ProgressTest(TopicTest):
             later.recall_context()
         self.assertEqual(later.context, context.resolve())
 
+    def test_a_resumed_run_uses_the_recorded_context_before_any_phase(self):
+        context = self.root / "context"
+        context.mkdir()
+        with mock.patch.object(advise, "ROOT", self.root), mock.patch("builtins.print"):
+            first = self.run_for()
+            first.context = context
+            first.remember_context()
+            later = self.run_for()
+            with mock.patch.object(later, "remember_context", side_effect=RuntimeError("stop")):
+                with self.assertRaisesRegex(RuntimeError, "stop"):
+                    later.all()
+        self.assertEqual(later.context, context.resolve())
+
     def test_a_run_without_a_context_rechecks_commands_in_scratch_but_not_file_sources(self):
         claim = {"id": "C1", "text": "x", "confidence": "Likely", "load_bearing": True}
         claim["check"] = {"argv": ["echo", "hi"], "expect": "hi"}
@@ -737,6 +750,9 @@ class PositionTest(unittest.TestCase):
                 advise.validate_base_rate_replies(bad, owed, "p2")
         with self.assertRaises(advise.AdviseError):
             advise.validate_base_rate_replies({"base_rate_replies": {"F1": {"adopt": "P1:C1"}}}, {}, "p2")
+        for adopt in (["P1:C1"], {"id": "P1:C1"}):
+            with self.subTest(adopt=adopt), self.assertRaises(advise.AdviseError):
+                advise.validate_base_rate_replies({"base_rate_replies": {"F1": {"adopt": adopt}}}, owed, "p2")
 
     def test_a_settled_prediction_names_its_answer_and_a_sourced_claim(self):
         good = {"resolved": {"F1": {"answer": "yes", "claim": "C1"}}}
@@ -1173,6 +1189,22 @@ class SettingsTest(unittest.TestCase):
         self.assertEqual(rows["b"]["may_be_called_beyond"], ["CIS", "DISA"])
         text = "\n".join(advise.render_settings(["CIS", "DISA"], list(rows.values())))
         self.assertIn("| one position has not checked |", text)
+
+    def test_a_setting_is_one_row_whatever_value_each_model_gives(self):
+        panel = [advise.Participant("p1", "copilot", "gpt-6"), advise.Participant("p2", "claude", "opus")]
+        yes = {"status": "required", "claim": "C1", "version": "v"}
+        initial = {
+            "p1": {"settings": [{"name": "kernel.kptr_restrict=2", "coverage": {"CIS": yes}},
+                                {"name": "kernel.dmesg_restrict = 1", "coverage": {"CIS": yes}}]},
+            "p2": {"settings": [{"name": "kernel.kptr_restrict = 1", "coverage": {"CIS": yes}},
+                                {"name": "Kernel.dmesg_restrict", "coverage": {"CIS": yes}}]},
+        }  # fmt: skip
+        rows = advise.settings_coverage(panel, initial)
+        self.assertEqual([row["name"] for row in rows], [
+            "kernel.kptr_restrict=2 / kernel.kptr_restrict = 1", "kernel.dmesg_restrict = 1 / Kernel.dmesg_restrict",
+        ])  # fmt: skip
+        self.assertEqual([(row["disputed"], row["values_differ"]) for row in rows], [(True, True), (False, False)])
+        self.assertEqual([len(row["coverage"]["CIS"]) for row in rows], [2, 2])
 
     def test_a_report_on_a_withdrawn_claim_is_never_cited(self):
         panel = [advise.Participant("p1", "copilot", "gpt-6"), advise.Participant("p2", "claude", "opus")]
@@ -1855,6 +1887,31 @@ class CommitTest(unittest.TestCase):
             ).stdout.split()  # fmt: skip
             self.assertEqual(listed, ["topic/checks.json"])
 
+    def test_an_ignored_path_commits_only_the_files_already_tracked(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+
+            def git(*args):
+                return subprocess.run(
+                    ["git", "-C", temporary, *args], check=True, capture_output=True, text=True
+                ).stdout.split()
+
+            git("init", "-q")
+            git("config", "user.name", "t")
+            git("config", "user.email", "t@example.com")
+            (root / ".gitignore").write_text("topic/\n")
+            (root / "topic" / ".logs").mkdir(parents=True)
+            (root / "topic" / "RESULT.md").write_text("x")
+            git("add", "-f", "topic/RESULT.md")
+            git("commit", "-q", "-m", "Track the result")
+            (root / "topic" / "RESULT.md").write_text("y")
+            (root / "topic" / "sources.txt").write_text("copy")
+            (root / "topic" / "command-output.json").write_text("{}")
+            (root / "topic" / ".logs" / "a.json").write_text("{}")
+            advise.commit(root, root / "topic", "Record result")
+            self.assertEqual(git("ls-tree", "-r", "--name-only", "HEAD"), ["topic/RESULT.md"])
+            self.assertEqual(git("show", "HEAD:topic/RESULT.md"), ["y"])
+
     def test_an_ignored_path_is_not_committed_and_does_not_fail(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -2000,6 +2057,13 @@ class ThirdRunTest(unittest.TestCase):
             )
         advise.refuse_excluded("https://github.com/konstruktoid/ansible-collection-hardening/pull/16", excluded, "p2")
         advise.refuse_excluded("https://docs.kernel.org/admin-guide/", excluded, "p2")
+        repository = ["https://github.com/konstruktoid/ansible-collection-hardening"]
+        advise.refuse_excluded("https://github.com/konstruktoid/ansible-collection-hardening-docs/x", repository, "p2")
+        for url in ("https://example.com.au/x", "https://example.community/"):
+            advise.refuse_excluded(url, ["example.com"], "p2")
+        for url in ("https://example.com", "https://www.example.com/a?b=1", "https://github.com/o/r?tab=1"):
+            with self.subTest(url=url), self.assertRaises(advise.AdviseError):
+                advise.refuse_excluded(url, ["example.com", "https://github.com/o/r/"], "p2")
         copilot = advise.panel_command(self.PANEL[0], "p", True, None, 1, excluded)
         self.assertIn(f"--deny-url={excluded[0]}", copilot)
         offline = advise.panel_command(self.PANEL[0], "p", False, None, 1, excluded)

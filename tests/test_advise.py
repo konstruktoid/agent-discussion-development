@@ -1206,6 +1206,32 @@ class SettingsTest(unittest.TestCase):
         self.assertEqual([(row["disputed"], row["values_differ"]) for row in rows], [(True, True), (False, False)])
         self.assertEqual([len(row["coverage"]["CIS"]) for row in rows], [2, 2])
 
+    def test_settings_named_before_a_colon_stay_apart(self):
+        panel = [advise.Participant("p1", "copilot", "gpt-6"), advise.Participant("p2", "claude", "opus")]
+        yes = {"status": "required", "claim": "C1", "version": "v"}
+        initial = {
+            "p1": {"settings": [{"name": "/tmp: noexec", "coverage": {"CIS": yes}}]},
+            "p2": {"settings": [{"name": "/tmp: nosuid", "coverage": {"CIS": yes}}]},
+        }  # fmt: skip
+        rows = advise.settings_coverage(panel, initial)
+        found = [(row["name"], row["disputed"]) for row in rows]
+        self.assertEqual(found, [("/tmp: noexec", False), ("/tmp: nosuid", False)])
+
+    def test_a_new_value_for_a_held_setting_stays_a_candidate(self):
+        panel = [advise.Participant("p1", "copilot", "gpt-6"), advise.Participant("p2", "claude", "opus")]
+        yes = {"status": "required", "claim": "C1", "version": "v"}
+        initial = {
+            "p1": {"settings": [{"name": "kernel.kptr_restrict=1", "held": "yes", "held_claim": "C2",
+                                 "coverage": {"CIS": yes}}]},
+            "p2": {"settings": [{"name": "kernel.kptr_restrict=2", "coverage": {"CIS": yes}}]},
+        }  # fmt: skip
+        text = "\n".join(advise.render_settings(["CIS"], advise.settings_coverage(panel, initial)))
+        self.assertIn(
+            "| kernel.kptr_restrict=1 / kernel.kptr_restrict=2 (the collection already sets one: P1:C2) |", text
+        )
+        self.assertIn("| yes, the values differ |", text)
+        self.assertNotIn("- kernel.kptr_restrict", text)
+
     def test_a_report_on_a_withdrawn_claim_is_never_cited(self):
         panel = [advise.Participant("p1", "copilot", "gpt-6"), advise.Participant("p2", "claude", "opus")]
         no = {"status": "not_required", "claim": "C1", "version": "v"}
@@ -1912,6 +1938,30 @@ class CommitTest(unittest.TestCase):
             self.assertEqual(git("ls-tree", "-r", "--name-only", "HEAD"), ["topic/RESULT.md"])
             self.assertEqual(git("show", "HEAD:topic/RESULT.md"), ["y"])
 
+    def test_tracked_command_output_and_logs_are_never_committed(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+
+            def git(*args):
+                return subprocess.run(
+                    ["git", "-C", temporary, *args], check=True, capture_output=True, text=True
+                ).stdout.split()
+
+            git("init", "-q")
+            git("config", "user.name", "t")
+            git("config", "user.email", "t@example.com")
+            (root / ".gitignore").write_text("topic/\n")
+            (root / "topic" / ".logs").mkdir(parents=True)
+            for name in ("RESULT.md", "command-output.json", ".logs/a.json"):
+                (root / "topic" / name).write_text("x")
+            git("add", "-f", "topic")
+            git("commit", "-q", "-m", "Track everything, as the old hint said")
+            for name in ("RESULT.md", "command-output.json", ".logs/a.json"):
+                (root / "topic" / name).write_text("y")
+            advise.commit(root, root / "topic", "Record result")
+            self.assertEqual(git("show", "--name-only", "--format=", "HEAD"), ["topic/RESULT.md"])
+            self.assertEqual(git("diff", "--cached", "--name-only"), [])
+
     def test_an_ignored_path_is_not_committed_and_does_not_fail(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -2061,7 +2111,11 @@ class ThirdRunTest(unittest.TestCase):
         advise.refuse_excluded("https://github.com/konstruktoid/ansible-collection-hardening-docs/x", repository, "p2")
         for url in ("https://example.com.au/x", "https://example.community/"):
             advise.refuse_excluded(url, ["example.com"], "p2")
-        for url in ("https://example.com", "https://www.example.com/a?b=1", "https://github.com/o/r?tab=1"):
+        for url in (
+            "https://example.com", "https://www.example.com/a?b=1", "https://github.com/o/r?tab=1",
+            "see https://github.com/o/r.", "https://github.com/o/r, and", "https://GitHub.com:443/o/r/b",
+            "x https://github.com/o/r\\nnext", "https://u@github.com/o/r",
+        ):  # fmt: skip
             with self.subTest(url=url), self.assertRaises(advise.AdviseError):
                 advise.refuse_excluded(url, ["example.com", "https://github.com/o/r/"], "p2")
         copilot = advise.panel_command(self.PANEL[0], "p", True, None, 1, excluded)

@@ -641,10 +641,10 @@ def setting_name(text: str) -> str:
     return re.split(r"\s*[=:]\s*", text.strip(), maxsplit=1)[0].casefold()
 
 
-def setting_value(text: str) -> str:
-    """A setting's value without its name, or empty when it names none."""
-    parts = re.split(r"\s*[=:]\s*", text.strip(), maxsplit=1)
-    return " ".join(parts[1].split()).casefold() if len(parts) > 1 else ""
+def coverage_key(text: str) -> tuple[str, str]:
+    """A proposed setting's name and value, split only at "=", so that /tmp: noexec and /tmp: nosuid stay apart."""
+    name, _, value = text.partition("=")
+    return " ".join(name.split()).casefold(), " ".join(value.split()).casefold()
 
 
 def validate_interactions(
@@ -945,11 +945,18 @@ def _bare_url(url: str) -> str:
     return re.sub(r"^(?:https?://)?(?:www\.)?", "", url.strip()).casefold()
 
 
+def _host_and_path(url: str) -> tuple[str, str]:
+    """A URL's host, without credentials or port, and its path, without query, escapes or trailing punctuation."""
+    bare = re.split(r"[?#\\]", _bare_url(url), maxsplit=1)[0].rstrip(".,;:!?'\"")
+    host, _, path = bare.partition("/")
+    host = re.sub(r"^www\.", "", host.rpartition("@")[2].partition(":")[0])
+    return host, path.rstrip("/")
+
+
 def under_url(url: str, prefix: str) -> bool:
     """Whether a URL is on the prefix's host and at or below its path."""
-    host, _, path = re.split(r"[?#]", _bare_url(url), maxsplit=1)[0].partition("/")
-    prefix_host, _, prefix_path = re.split(r"[?#]", _bare_url(prefix), maxsplit=1)[0].partition("/")
-    prefix_path = prefix_path.rstrip("/")
+    host, path = _host_and_path(url)
+    prefix_host, prefix_path = _host_and_path(prefix)
     return host == prefix_host and (not prefix_path or path == prefix_path or path.startswith(prefix_path + "/"))
 
 
@@ -1006,10 +1013,10 @@ def commit(root: Path, path: Path, message: str) -> None:
         return
     subprocess.run([*git, "add", *(["-u"] if ignored else []), "--", str(path), *excluded], check=True)
     if subprocess.run(
-        [*git, "diff", "--cached", "--quiet", "--", str(path)], check=False
+        [*git, "diff", "--cached", "--quiet", "--", str(path), *excluded], check=False
     ).returncode:
         subprocess.run(
-            [*git, "commit", "-q", "-m", message, "--", str(path)], check=True
+            [*git, "commit", "-q", "-m", message, "--", str(path), *excluded], check=True
         )
 
 
@@ -2303,7 +2310,7 @@ def settings_coverage(
         by = Ask.label(member)
         for item in initial[member.name].get("settings") or []:
             row = merged.setdefault(
-                setting_name(item["name"]),
+                coverage_key(item["name"])[0],
                 {"names": [], "coverage": {}, "held_by": [], "interactions": [], "defaults": []},
             )
             if item["name"] not in row["names"]:
@@ -2326,7 +2333,7 @@ def settings_coverage(
                     report = {"by": by, "status": "unknown", "claim_withdrawn": True}
                 row["coverage"].setdefault(benchmark, []).append(report)
     for row in merged.values():
-        values = {setting_value(name) for name in row["names"]} - {""}
+        values = {coverage_key(name)[1] for name in row["names"]} - {""}
         row.update(
             name=" / ".join(row["names"]), values_differ=len(values) > 1, disputed=len(values) > 1,
             partly_checked=False, may_be_called_beyond=[], beyond_on_mapping_only=[],
@@ -2467,8 +2474,8 @@ def render_settings(benchmarks: list[str], rows: list[dict[str, Any]]) -> list[s
         "with the collection's settings | Disputed |",
         "|---|" + "---|" * (len(benchmarks) + 3),
     ]  # fmt: skip
-    held = [row for row in rows if row["held_by"]]
-    rows = [row for row in rows if not row["held_by"]]
+    held = [row for row in rows if row["held_by"] and not row["values_differ"]]
+    rows = [row for row in rows if not row["held_by"] or row["values_differ"]]
     for row in rows:
         cells = [
             "; ".join(_report_text(report) for report in row["coverage"].get(benchmark, [])) or "not reported"
@@ -2480,7 +2487,11 @@ def render_settings(benchmarks: list[str], rows: list[dict[str, Any]]) -> list[s
             for item in row["interactions"]
         ) or "not reported"
         flag = "yes" if row["disputed"] else "one position has not checked" if row["partly_checked"] else "no"
-        lines.append(f"| {_cell(row['name'])} | " + " | ".join(cells) + f" | {defaults} | {interactions} | {flag} |")
+        if row["values_differ"]:
+            flag += ", the values differ"
+        held_text = f" (the collection already sets one: {', '.join(row['held_by'])})" if row["held_by"] else ""
+        name = row["name"] + held_text
+        lines.append(f"| {_cell(name)} | " + " | ".join(cells) + f" | {defaults} | {interactions} | {flag} |")
     lines.append("")
     if held:
         lines += [

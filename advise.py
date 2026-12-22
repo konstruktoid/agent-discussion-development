@@ -576,6 +576,7 @@ def validate_settings(
         coverage = item.get("coverage")
         if not isinstance(name, str) or not name.strip():
             raise AdviseError(f"{label} has a setting without a name")
+        value = _setting_value(item, name.strip(), label)
         if not isinstance(coverage, dict) or set(coverage) != set(benchmarks):
             raise AdviseError(f"{label} setting {name} must give its coverage by each of {', '.join(benchmarks)}")
         held = item.get("held", "unknown")
@@ -632,8 +633,8 @@ def validate_settings(
                 raise AdviseError(f"{label} setting {name}: distribution_default must say on which distributions")
             shown_default = {"status": default["status"], "detail": detail.strip(), "claim": default["claim"]}
         found = {
-            "name": name.strip(), "held": held, "coverage": entries, "interaction_claim": interaction,
-            "distribution_default": shown_default,
+            "name": name.strip(), "value": value, "held": held, "coverage": entries,
+            "interaction_claim": interaction, "distribution_default": shown_default,
         }  # fmt: skip
         settings.append(found | ({"held_claim": held_claim} if held_claim else {}))
     return settings
@@ -644,18 +645,32 @@ def setting_name(text: str) -> str:
     return re.split(r"\s*[=:]\s*", text.strip(), maxsplit=1)[0].casefold()
 
 
-# What holds settings rather than being one: a path, a configuration file, or the kernel command line.
-SETTING_HOLDER = re.compile(r"/\S*|\S+\.(?:conf|cfg|d)|\S+_config|grub_cmdline\S*", re.IGNORECASE)
+NAMED_VALUE = re.compile(r"([^\s=]+)\s*=\s*(.+)")
 
 
-def coverage_key(text: str) -> tuple[str, str]:
-    """A proposed setting's name and value, from name=value or name: value; /tmp: noexec is all name."""
-    text = " ".join(text.split()).casefold()
-    for separator in re.finditer(r"\s*=\s*|\s*:\s+", text):
-        name = text[:separator.start()]
-        if not SETTING_HOLDER.fullmatch(name):
-            return name, text[separator.end():]
-    return text, ""
+def _setting_value(item: dict[str, Any], name: str, label: str) -> str:
+    """A proposed setting's value, empty for one that takes none; the name must not repeat it."""
+    value = item.get("value")
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        value = str(value)
+    if not isinstance(value, str):
+        raise AdviseError(
+            f"{label} setting {name}: value must be a string holding the value alone, empty if the setting takes none"
+        )
+    value = value.strip()
+    repeated = value and re.search(rf"[\s:=]{re.escape(value)}$", name, re.IGNORECASE)
+    if repeated or NAMED_VALUE.fullmatch(name):
+        raise AdviseError(f"{label} setting {name}: give the value in value only, and the name without it")
+    return value
+
+
+def _name_and_value(item: dict[str, Any]) -> tuple[str, str]:
+    """A setting's name and value; a position saved before settings had a value field holds both in its name."""
+    name, value = item["name"].strip(), item.get("value")
+    if value is None:
+        found = NAMED_VALUE.fullmatch(name)
+        name, value = found.groups() if found else (name, "")
+    return " ".join(name.split()), " ".join(value.split())
 
 
 def validate_interactions(
@@ -950,28 +965,52 @@ def validate_final(
 
 
 WEB_ADDRESS = re.compile(r"https?://[^\s\"'<>)\]]+", re.IGNORECASE)
-# Text after an excluded address that makes it another address: r-docs, r2 and r.git, but not r. or r` or r**.
-CONTINUES = re.compile(r"[-._~]*[^\W_]")
+# Text after an excluded address that makes it another address: r-docs, r2, C++ and C_(x), but not r. or r` or r**.
+CONTINUES = re.compile(r"[-._~]*(?:[^\W_]|[+#]|&(?!#?\w+;))|_\(\w|,_[^\W_]")
+TRACKING = re.compile(r"(?:utm_\w+|gclid|fbclid|msclkid)(?:=|$)")
+EXCLUDABLE = re.compile(r"(?:https?://)?(?:[^/?#@\s]*@)?[\w.-]*[^\W_][\w.-]*(?::\d+)?(?:[/?#]\S*)?", re.IGNORECASE)
 
 
-def _host_and_target(url: str) -> tuple[str, str]:
-    """A URL's host, without credentials or port, and its normalised path with any query, in lower case."""
-    bare = re.split(r"[#\\]", re.sub(r"^https?://", "", url.strip(), flags=re.IGNORECASE), maxsplit=1)[0]
-    address, mark, query = bare.partition("?")
+def exclusions(urls: list[str]) -> list[str]:
+    """The addresses to exclude, without closing punctuation; refuse one whose host could match nothing or too much."""
+    found = [url.strip().rstrip(".,;:!?'\"") for url in urls]
+    for url in found:
+        if not EXCLUDABLE.fullmatch(url):
+            raise AdviseError(
+                f"--exclude-url {url!r} must name one host, such as example.com/page: no wildcard and no IPv6 address"
+            )
+    return found
+
+
+def _url_parts(url: str) -> tuple[str, str, list[str]]:
+    """A URL's host without credentials or port, its normalised path, and its query parameters, in lower case.
+
+    Both an excluded and a cited address end at the first character that WEB_ADDRESS stops at.
+    """
+    bare = re.split(r"[#\\\"'<>)\]]", re.sub(r"^https?://", "", url.strip(), flags=re.IGNORECASE), maxsplit=1)[0]
+    address, _, query = bare.partition("?")
     authority, _, path = address.partition("/")
     host = re.match(r"[\w.-]*", urllib.parse.unquote(authority).rpartition("@")[2]).group().casefold().rstrip("._-")
-    path = posixpath.normpath("/" + urllib.parse.unquote(path).lstrip("/"))
-    target = ("" if path == "/" else path) + mark + urllib.parse.unquote(query)
-    return host.removeprefix("www."), target.casefold()
+    path = posixpath.normpath("/" + urllib.parse.unquote(path).lstrip("/")).casefold()
+    parameters = [urllib.parse.unquote(part).casefold() for part in re.split(r"&(?:amp;)?|;", query) if part]
+    return host.removeprefix("www."), "" if path == "/" else path, parameters
+
+
+def _covers(excluded: str, text: str) -> bool:
+    """Whether the text is the excluded one, or that and something that does not continue its last name."""
+    return text.startswith(excluded) and not CONTINUES.match(text[len(excluded):])
 
 
 def under_url(url: str, prefix: str) -> bool:
-    """Whether a URL is the prefix or under it; anything that does not continue the prefix's last name counts."""
-    host, target = _host_and_target(url)
-    prefix_host, prefix_target = _host_and_target(prefix)
-    if host != prefix_host or not target.startswith(prefix_target):
+    """Whether a URL is the prefix or under it; a prefix with a query covers its page with those parameters."""
+    host, path, parameters = _url_parts(url)
+    prefix_host, prefix_path, prefix_parameters = _url_parts(prefix)
+    if not host or host != prefix_host:
         return False
-    return not prefix_target or not CONTINUES.match(target[len(prefix_target):])
+    wanted = [part for part in prefix_parameters if not TRACKING.match(part)]
+    if wanted:
+        return path == prefix_path and all(any(_covers(part, given) for given in parameters) for part in wanted)
+    return not prefix_path or _covers(prefix_path, path)
 
 
 def refuse_excluded(text: str, excluded: list[str], label: str) -> None:
@@ -2314,7 +2353,8 @@ def settings_coverage(
 
     A report whose claim was withdrawn is never cited: it becomes an unknown report that says its claim was
     withdrawn. A corrected claim keeps its report. Each value of a setting has its own row, and see_also names the
-    setting's other rows.
+    setting's other rows. A row is beyond a benchmark only when every report on the setting, at any value, says so.
+    maybe_held_by cites the claims that the collection sets the setting, when no value shows whether it is this row's.
     """
     merged: dict[str, dict[str, dict[str, Any]]] = {}
     proposers: dict[tuple[str, str], set[str]] = {}
@@ -2325,10 +2365,12 @@ def settings_coverage(
     for member in panel:
         by = Ask.label(member)
         for item in initial[member.name].get("settings") or []:
-            name, value = coverage_key(item["name"])
+            shown_name, shown_value = _name_and_value(item)
+            name, value = shown_name.casefold(), shown_value.casefold()
+            shown = f"{shown_name}={shown_value}" if shown_value else shown_name
             row = merged.setdefault(name, {}).setdefault(
                 value,
-                {"name": item["name"], "coverage": {}, "held_by": [], "interactions": [], "defaults": []},
+                {"name": shown, "coverage": {}, "held_by": [], "interactions": [], "defaults": []},
             )
             if item.get("held") != "yes":
                 proposers.setdefault((name, value), set()).add(by)
@@ -2336,8 +2378,8 @@ def settings_coverage(
                 row["held_by"].append(f"{by}:{item['held_claim']}")
             if item.get("interaction_claim"):
                 gone = withdrawn(member, item["interaction_claim"])
-                shown = {"claim_withdrawn": True} if gone else {"claim": item["interaction_claim"]}
-                row["interactions"].append({"by": by, **shown})
+                cited = {"claim_withdrawn": True} if gone else {"claim": item["interaction_claim"]}
+                row["interactions"].append({"by": by, **cited})
             default = item.get("distribution_default")
             if default:
                 gone = default.get("claim") and withdrawn(member, default["claim"])
@@ -2352,35 +2394,41 @@ def settings_coverage(
     for name, rows in merged.items():
         for value, row in rows.items():
             others = {other: found for other, found in rows.items() if other != value}
+            unclear = [] if row["held_by"] else [found for other, found in others.items() if not (value and other)]
             row.update(
                 disputed=False, partly_checked=False, may_be_called_beyond=[], beyond_on_mapping_only=[],
                 see_also=[found["name"] for found in others.values()],
+                maybe_held_by=[claim for found in unclear for claim in found["held_by"]],
             )  # fmt: skip
             for other, found in others.items():
-                if value and other:
-                    pairs = itertools.product(proposers.get((name, value), ()), proposers.get((name, other), ()))
-                    row["disputed"] = row["disputed"] or any(one != two for one, two in pairs)
-                else:
-                    row["disputed"] = row["disputed"] or _coverage_conflicts(row["coverage"], found["coverage"])
-            for benchmark, reports in row["coverage"].items():
-                statuses = {report["status"] for report in reports}
-                row["disputed"] = row["disputed"] or {"required", "not_required"} <= statuses
-                row["partly_checked"] = row["partly_checked"] or ("unknown" in statuses and len(statuses) > 1)
-                required_elsewhere = any(
-                    report["status"] == "required"
-                    for found in others.values() for report in found["coverage"].get(benchmark, [])
+                pairs = itertools.product(proposers.get((name, value), ()), proposers.get((name, other), ()))
+                values_differ = bool(value and other)
+                row["disputed"] = (
+                    row["disputed"] or (values_differ and any(one != two for one, two in pairs))
+                    or _coverage_conflicts(row["coverage"], found["coverage"], values_differ)
                 )  # fmt: skip
-                if statuses == {"not_required"} and not required_elsewhere:
+            for benchmark, reports in row["coverage"].items():
+                row["disputed"] = row["disputed"] or {"required", "not_required"} <= {
+                    report["status"] for report in reports
+                }
+                statuses = {
+                    report["status"] for found in rows.values() for report in found["coverage"].get(benchmark, [])
+                }
+                row["partly_checked"] = row["partly_checked"] or ("unknown" in statuses and len(statuses) > 1)
+                if statuses == {"not_required"}:
                     row["may_be_called_beyond"].append(benchmark)
                     if all(report.get("evidence") == "mapping" for report in reports):
                         row["beyond_on_mapping_only"].append(benchmark)
     return [row for rows in merged.values() for row in rows.values()]
 
 
-def _coverage_conflicts(one: dict[str, list[dict[str, Any]]], two: dict[str, list[dict[str, Any]]]) -> bool:
-    """Whether two models disagree on whether a benchmark requires a setting, one of them naming no value."""
+def _coverage_conflicts(
+    one: dict[str, list[dict[str, Any]]], two: dict[str, list[dict[str, Any]]], values_differ: bool
+) -> bool:
+    """Whether two models contradict each other on a benchmark: it requires two values, or requires it and does not."""
+    conflict = {"required"} if values_differ else {"required", "not_required"}
     return any(
-        first["by"] != second["by"] and {first["status"], second["status"]} == {"required", "not_required"}
+        first["by"] != second["by"] and {first["status"], second["status"]} == conflict
         for benchmark in one.keys() & two.keys() for first in one[benchmark] for second in two[benchmark]
     )  # fmt: skip
 
@@ -2511,7 +2559,7 @@ def render_settings(benchmarks: list[str], rows: list[dict[str, Any]]) -> list[s
         "|---|" + "---|" * (len(benchmarks) + 3),
     ]  # fmt: skip
     held = [row for row in rows if row["held_by"]]
-    rows = [row for row in rows if not row["held_by"]]
+    rows = [row for row in rows if not row["held_by"] or row["see_also"]]
     for row in rows:
         cells = [
             "; ".join(_report_text(report) for report in row["coverage"].get(benchmark, [])) or "not reported"
@@ -2523,13 +2571,20 @@ def render_settings(benchmarks: list[str], rows: list[dict[str, Any]]) -> list[s
             for item in row["interactions"]
         ) or "not reported"
         flag = "yes" if row["disputed"] else "one position has not checked" if row["partly_checked"] else "no"
-        name = row["name"] + (f" (see also {', '.join(row['see_also'])})" if row["see_also"] else "")
+        notes = [
+            f"{words} {', '.join(row[key])}"
+            for key, words in (
+                ("held_by", "already set:"), ("maybe_held_by", "may already be set:"), ("see_also", "see also"),
+            )
+            if row[key]
+        ]  # fmt: skip
+        name = row["name"] + (f" ({'; '.join(notes)})" if notes else "")
         lines.append(f"| {_cell(name)} | " + " | ".join(cells) + f" | {defaults} | {interactions} | {flag} |")
     lines.append("")
     if held:
         lines += [
             "Settings the collection already sets are not candidates; they are listed so that no forecast "
-            "or suggestion treats them as new:", "",
+            "or suggestion treats them as new. The table has one only when a model also named it differently:", "",
             *(f"- {_cell(row['name'])} ({', '.join(row['held_by'])})" for row in held), "",
         ]  # fmt: skip
     return lines
@@ -2829,7 +2884,7 @@ def start_ask(args: argparse.Namespace) -> Ask:
     """Create the question's directory, or resume it with the same settings."""
     question = " ".join(args.question.split())
     directory = ADVICE_DIR / question_slug(question)
-    excluded = list(getattr(args, "exclude_url", None) or [])
+    excluded = exclusions(getattr(args, "exclude_url", None) or [])
     settings = {"question": question, "output": args.output, "panel": args.panel, "exclude_urls": excluded}
     path = directory / "ask.json"
     if path.is_file():
@@ -3016,7 +3071,7 @@ def build_parser() -> argparse.ArgumentParser:
     ask.add_argument("--output", choices=OUTPUTS, default="both")
     ask.add_argument(
         "--exclude-url", action="append", metavar="URL",
-        help="an address, and everything under it, that the panel must not use; repeat for more",
+        help="an address on one host, and everything under it, that the panel must not use; repeat for more",
     )  # fmt: skip
     commands.add_parser(
         "new", parents=[topic], help="create a topic and its criteria file"

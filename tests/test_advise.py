@@ -1022,7 +1022,7 @@ class SettingsTest(unittest.TestCase):
         cis = {"status": "not_required", "claim": "C1", "version": "RHEL 10 v1.0.1", "evidence": "mapping"}
         disa = {"status": "required", "claim": "C2", "version": "RHEL 10 STIG V1R3", "evidence": "publisher"}
         whole = {
-            "name": "init_on_free=1", "coverage": {"CIS": cis, "DISA STIG": disa} | changes,
+            "name": "init_on_free", "value": "1", "coverage": {"CIS": cis, "DISA STIG": disa} | changes,
             "interaction_claim": "C1",
             "distribution_default": {"status": "on", "detail": "Ubuntu 26.04", "claim": "C1"},
         }  # fmt: skip
@@ -1035,7 +1035,8 @@ class SettingsTest(unittest.TestCase):
         self.assertEqual(advise.validate_settings(unknown, self.BENCHMARKS, self.CLAIMS, "p1")[0]["coverage"]["CIS"],
                          {"status": "unknown"})  # fmt: skip
         for bad in (
-            {"settings": [{"name": "x", "coverage": {"CIS": {"status": "required", "claim": "C1", "version": "v"}}}]},
+            {"settings": [{"name": "x", "value": "1",
+                           "coverage": {"CIS": {"status": "required", "claim": "C1", "version": "v"}}}]},
             self.setting(CIS={"status": "maybe", "claim": "C1", "version": "v"}),
             self.setting(CIS={"status": "required", "claim": "C3", "version": "v"}),
             self.setting(CIS={"status": "required", "claim": "C4", "version": "v"}),
@@ -1204,22 +1205,44 @@ class SettingsTest(unittest.TestCase):
         }
         return {row["name"]: row for row in advise.settings_coverage(panel, initial)}
 
-    def test_a_setting_name_and_value_are_told_apart(self):
-        for text, key in (
-            ("Kernel.kptr_restrict = 2", ("kernel.kptr_restrict", "2")),
-            ("kernel.kptr_restrict: 2", ("kernel.kptr_restrict", "2")),
-            ("PermitRootLogin: no", ("permitrootlogin", "no")),
-            ("slab_nomerge", ("slab_nomerge", "")),
-            ("/tmp: noexec", ("/tmp: noexec", "")),
-            ("sshd_config: PermitRootLogin no", ("sshd_config: permitrootlogin no", "")),
-            ("GRUB_CMDLINE_LINUX: audit=1", ("grub_cmdline_linux: audit", "1")),
-            ("/dev/userfaultfd root:root mode 0600", ("/dev/userfaultfd root:root mode 0600", "")),
+    def test_a_setting_gives_its_value_apart_from_its_name(self):
+        for given, value in (("1", "1"), (" 1 ", "1"), (1, "1"), ("", "")):
+            with self.subTest(given=given):
+                found = advise.validate_settings(self.setting({"value": given}), self.BENCHMARKS, self.CLAIMS, "p1")
+                self.assertEqual((found[0]["name"], found[0]["value"]), ("init_on_free", value))
+        rule = {"name": "-a always,exit -F arch=b64 -S mount", "value": ""}
+        self.assertEqual(
+            advise.validate_settings(self.setting(rule), self.BENCHMARKS, self.CLAIMS, "p1")[0]["name"], rule["name"]
+        )
+        for bad in (
+            {"value": None}, {"value": True}, {"value": ["1"]}, {"name": "init_on_free=1"},
+            {"name": "init_on_free = 1", "value": ""}, {"name": "PermitRootLogin no", "value": "no"},
+            {"name": "k.r: 2", "value": "2"},
+        ):  # fmt: skip
+            with self.subTest(bad=bad), self.assertRaises(advise.AdviseError):
+                advise.validate_settings(self.setting(bad), self.BENCHMARKS, self.CLAIMS, "p1")
+
+    def test_rows_use_the_value_field_and_a_saved_position_without_one_is_still_read(self):
+        no = {"CIS": {"status": "not_required", "claim": "C1", "version": "v"}}
+        panel = [advise.Participant("p1", "copilot", "gpt-6"), advise.Participant("p2", "claude", "opus")]
+        for first, second, rows in (
+            (("/sys/kernel/mm/ksm/run", "0"), ("/sys/kernel/mm/ksm/run", "1"), [True, True]),
+            (("/sys/kernel/mm/ksm/run=0", None), ("/sys/kernel/mm/ksm/run", "0"), [False]),
+            (("UMASK", "077"), ("PASS_MAX_DAYS", "365"), [False, False]),
+            (("login.defs: UMASK 077", None), ("login.defs: PASS_MAX_DAYS 365", None), [False, False]),
+            (("/tmp noexec", ""), ("/tmp nosuid", ""), [False, False]),
         ):
-            with self.subTest(text=text):
-                self.assertEqual(advise.coverage_key(text), key)
+            with self.subTest(first=first, second=second):
+                initial = {
+                    member.name: {
+                        "settings": [{"name": name, "coverage": no} | ({} if value is None else {"value": value})]
+                    }
+                    for member, (name, value) in zip(panel, (first, second), strict=True)
+                }
+                self.assertEqual([row["disputed"] for row in advise.settings_coverage(panel, initial)], rows)
 
     def test_the_same_value_written_differently_is_one_row(self):
-        rows = self.coverage([("k.r=2", "not_required")], [("K.r: 2", "required")])
+        rows = self.coverage([("k.r=2", "not_required")], [("K.r = 2", "required")])
         self.assertEqual(list(rows), ["k.r=2"])
         self.assertTrue(rows["k.r=2"]["disputed"])
         self.assertEqual(rows["k.r=2"]["may_be_called_beyond"], [])
@@ -1242,12 +1265,33 @@ class SettingsTest(unittest.TestCase):
         rows = self.coverage([("k.o=on", "not_required")], [("k.o=1", "required")])
         self.assertEqual(rows["k.o=on"]["may_be_called_beyond"], [])
 
+    def test_no_value_is_beyond_a_benchmark_that_a_model_could_not_check_for_the_setting(self):
+        for names in (("k.r", "k.r=2"), ("k.r=1", "k.r=2")):
+            with self.subTest(names=names):
+                rows = self.coverage([(names[0], "not_required")], [(names[1], "unknown")])
+                self.assertEqual([row["may_be_called_beyond"] for row in rows.values()], [[], []])
+                self.assertEqual([row["partly_checked"] for row in rows.values()], [True, True])
+
+    def test_a_setting_held_at_an_unknown_value_is_not_shown_as_new(self):
+        for held, new in (("k.r", "k.r=2"), ("k.r=2", "k.r")):
+            with self.subTest(held=held):
+                rows = self.coverage([(held, "not_required", "C2")], [(new, "not_required")])
+                self.assertEqual((rows[held]["maybe_held_by"], rows[new]["maybe_held_by"]), ([], ["P1:C2"]))
+                text = "\n".join(advise.render_settings(["CIS"], list(rows.values())))
+                self.assertIn(f"| {new} (may already be set: P1:C2; see also {held}) |", text)
+        known = self.coverage([("k.r=1", "required", "C2")], [("k.r=2", "required")])
+        self.assertEqual(known["k.r=2"]["maybe_held_by"], [])
+
+    def test_two_models_giving_a_benchmark_two_required_values_is_a_dispute(self):
+        rows = self.coverage([("k.r=1", "required", "C2")], [("k.r=2", "required")])
+        self.assertEqual([row["disputed"] for row in rows.values()], [True, True])
+
     def test_mount_options_of_one_path_do_not_dispute_each_other(self):
         rows = self.coverage([("/tmp: noexec", "required")], [("/tmp: nosuid", "required")])
         self.assertEqual([(row["disputed"], row["see_also"]) for row in rows.values()], [(False, []), (False, [])])
 
     def test_a_new_value_for_a_held_setting_is_a_candidate_and_no_dispute(self):
-        held, new = ("k.r=1", "required", "C2"), ("k.r=2", "required")
+        held, new = ("k.r=1", "required", "C2"), ("k.r=2", "not_required")
         for first, second in (([held], [new]), ([held, new], [])):
             with self.subTest(second=second):
                 rows = self.coverage(first, second)
@@ -1255,6 +1299,7 @@ class SettingsTest(unittest.TestCase):
                 self.assertEqual([row["disputed"] for row in rows.values()], [False, False])
                 text = "\n".join(advise.render_settings(["CIS"], list(rows.values())))
                 self.assertIn("| k.r=2 (see also k.r=1) |", text)
+                self.assertIn("| k.r=1 (already set: P1:C2; see also k.r=2) | required per P1:C1", text)
                 self.assertIn("- k.r=1 (P1:C2)", text)
 
     def test_a_report_on_a_withdrawn_claim_is_never_cited(self):
@@ -1864,6 +1909,16 @@ class AskFlowTest(unittest.TestCase):
             with self.assertRaisesRegex(advise.AdviseError, "repeat those"):
                 advise.start_ask(other)
 
+    def test_a_question_starts_with_clean_exclusions_and_refuses_a_wildcard(self):
+        panel = ["--with", "claude:opus", "--with", "copilot:m", "--exclude-url"]
+        with mock.patch.object(advise, "ADVICE_DIR", self.advice), mock.patch("builtins.print"):
+            with self.assertRaisesRegex(advise.AdviseError, "must name one host"):
+                advise.start_ask(advise.build_parser().parse_args(["ask", "w?", *panel, "*.example.com"]))
+            self.assertFalse((self.advice / advise.question_slug("w?")).exists())
+            for _ in range(2):
+                args = advise.build_parser().parse_args(["ask", "w?", *panel, "https://example.com/a."])
+                self.assertEqual(advise.start_ask(args).excluded, ["https://example.com/a"])
+
 
 
 class DeferredFlowTest(AskFlowTest):
@@ -2147,7 +2202,7 @@ class ThirdRunTest(unittest.TestCase):
         ):  # fmt: skip
             with self.subTest(url=url), self.assertRaises(advise.AdviseError):
                 advise.refuse_excluded(url, ["example.com", "https://github.com/o/r/"], "p2")
-        for name in ("o/r2", "o/r-docs", "o/r.git", "o"):
+        for name in ("o/r2", "o/r-docs", "o/r.git", "o", "o/r++", "o/r%23", "o/r_(x)", "o/r,_x", "o/r&d"):
             url = f"https://github.com/{name}"
             with self.subTest(url=url):
                 advise.refuse_excluded(url, ["https://github.com/o/r"], "p2")
@@ -2155,13 +2210,35 @@ class ThirdRunTest(unittest.TestCase):
         for url in ("https://forum.example/view?t=52", "https://forum.example/view?t=6", "https://forum.example/view"):
             with self.subTest(url=url):
                 advise.refuse_excluded(url, topic, "p2")
-        for url in ("https://forum.example/view?t=5&p=2", "`https://forum.example/view?t=5#p9`"):
+        for url in (
+            "https://forum.example/view?t=5&p=2", "`https://forum.example/view?t=5#p9`",
+            "https://forum.example/view?p=2&t=5", "https://forum.example/view?p=2&amp;t=5.",
+        ):  # fmt: skip
             with self.subTest(url=url), self.assertRaises(advise.AdviseError):
                 advise.refuse_excluded(url, topic, "p2")
+        for prefix, url in (
+            ("https://example.com/a?utm_source=x&gclid=1", "https://example.com/a"),
+            ("https://example.com/a?utm_source=x&t=5", "https://example.com/a?t=5"),
+            ("https://example.com/w/C_(x)", "https://example.com/w/C_(x)"),
+            ("https://example.com/w/C_(x)", "https://example.com/w/C_%28x%29"),
+        ):
+            with self.subTest(prefix=prefix, url=url), self.assertRaises(advise.AdviseError):
+                advise.refuse_excluded(url, [prefix], "p2")
         copilot = advise.panel_command(self.PANEL[0], "p", True, None, 1, excluded)
         self.assertIn(f"--deny-url={excluded[0]}", copilot)
         offline = advise.panel_command(self.PANEL[0], "p", False, None, 1, excluded)
         self.assertNotIn(f"--deny-url={excluded[0]}", offline)
+
+    def test_an_exclusion_names_one_host(self):
+        self.assertEqual(
+            advise.exclusions(["https://example.com/a.", "https://example.com/a?", " example.com:443 "]),
+            ["https://example.com/a", "https://example.com/a", "example.com:443"],
+        )
+        for bad in ("*.example.com", "https://www.*.com/a", "https://[2001:db8::1]/", "https://", "", "{host}/a"):
+            with self.subTest(bad=bad), self.assertRaises(advise.AdviseError):
+                advise.exclusions([bad])
+        for url in ("https://{host}/a", "https://*.foo.org/a", "https://[2001:db8::2]/a"):
+            advise.refuse_excluded(url, ["https://[2001:db8::1]/", "*.example.com"], "p2")
 
 
 if __name__ == "__main__":

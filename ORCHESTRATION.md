@@ -32,7 +32,7 @@ Each interface must already be signed in. The script does not handle credentials
 | `--with INTERFACE:MODEL` | A panel member. 2 to 4, all different. The first also writes the frame, and the second the summary. `auto` is refused. |
 | `--output forecast\|suggestion\|both` | Default `both`. |
 | `--context DIR` | Readable by every model. It must not contain `advice/` or lie inside this question's directory, or the models could read each other's positions. |
-| `--exclude-url URL` | An address the panel must not use, with everything under it on the same host (`example.com/a` covers `example.com/a/b`, not `example.com/ab` or `example.com.au`); repeat for more. Every model is told, Copilot is also given `--deny-url`, and a reply that cites one is refused. Claude Code has no per-address block, so a Claude model can still read the page without citing it. |
+| `--exclude-url URL` | An address the panel must not use, with everything under it on the same host (`example.com/a` covers `example.com/a/b`, not `example.com/ab` or `example.com.au`). With a query, it covers that page whenever the same parameters are given, in any order; `utm_*` and click identifiers are ignored. A wildcard or an IPv6 address is refused. Repeat for more. Every model is told, Copilot is also given `--deny-url`, and a reply that cites one is refused. Claude Code has no per-address block, so a Claude model can still read the page without citing it. |
 | `--max-lookups N`, `--max-usd N`, `--no-commit` | As for `run`. `--max-usd` applies to each Claude Code session; Copilot sessions have no enforced limit. |
 
 `ask.json` records the question, the output, the panel, and the excluded addresses. Resuming with a

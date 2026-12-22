@@ -77,7 +77,8 @@ question separately and you will not see its work until the next section.
   "interactions": [],
   "settings": [
     {
-      "name": "init_on_free=1",
+      "name": "init_on_free",
+      "value": "1",
       "coverage": {
         "CIS": {"status": "not_required", "claim": "C7", "version": "RHEL 10 v1.0.1", "evidence": "mapping"},
         "DISA STIG": {"status": "required", "claim": "C8", "version": "RHEL 10 STIG V1R3, V-281303", "evidence": "publisher"}
@@ -109,7 +110,11 @@ question separately and you will not see its work until the next section.
 - `resolved` lists each prediction that has already happened or can no longer happen, with `yes` or
   `no` and the sourced claim that shows it. Still give it a probability. Use an empty object when
   none is settled.
-- `settings` applies only when `frame.json` lists `benchmarks`. List each setting you propose, with,
+- `settings` applies only when `frame.json` lists `benchmarks`. List each setting you propose. `name` is
+  the setting's own name without its value or the file it goes in, such as `PermitRootLogin` or
+  `/sys/kernel/mm/ksm/run`, and `value` is the value alone, as a string. Only a setting that takes no
+  value has an empty `value`: `slab_nomerge`, or a mount option, which is named with its path, such as
+  `/tmp noexec`. With `held: yes`, `value` is what the collection sets. Give,
   for every benchmark, `required`, `not_required`, or `unknown`. For `required` and `not_required`
   give the claim that checks it and the edition you checked. Search that edition's actual
   requirements, not its table of contents or a blog summary; a setting described as beyond a
@@ -321,7 +326,9 @@ it is also in `beyond_on_mapping_only`; where `distribution_default` is `on` or 
 distribution already does it, whatever the collection sets; otherwise say the benchmark is
 unchecked for it. A setting with a `held_by` entry is already in the collection: it is not a candidate
 and no recommendation adopts it. Each value of a setting has its own entry, and `see_also` names the
-others: when one of those has `held_by`, say that the candidate changes a value the collection sets.
+others: when one of those has `held_by`, say that the candidate changes a value the collection sets. When
+an entry has `maybe_held_by`, say instead that the collection already sets the setting, by that claim, and
+that nobody showed whether to this value; do not call it new.
 `saved-source-checks.json` gives, for each source a disproof or a defence quotes, whether the quoted
 words are in it (`quote-found`), are in it as a short phrase too brief to tie the source to the claim
 (`short-quote-found`, weaker), or are not (`quote-missing`); a disproof or defence whose quote is

@@ -93,7 +93,9 @@ question separately and you will not see its work until the next section.
 
 - `claims` follows the claims structure supplied with these instructions and holds at least one
   load-bearing claim: the other models attack those, and a position without one is refused. Put
-  every claim about the world in it, and cite each load-bearing claim in the position.
+  every claim about the world in it, and cite each load-bearing claim in the position. One that only
+  supports an entry in `base_rates`, `resolved`, `interactions` or `settings` may be cited there instead,
+  but the position itself must cite at least one load-bearing claim.
 - `probabilities` holds one number from 0 to 1 for each prediction in `frame.json`, and nothing else.
   Use an empty object when there are no predictions.
 - `base_rates` holds, for each prediction, your own base rate for its comparison class as a count,

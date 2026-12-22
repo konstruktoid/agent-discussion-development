@@ -620,6 +620,39 @@ class PositionTest(unittest.TestCase):
                 {"probabilities": {}, "base_rates": {}, "resolved": {}, "settings": [], "interactions": []},
             )
 
+    def test_a_load_bearing_claim_may_be_cited_in_a_field_instead_of_the_position(self):
+        claims = [
+            {"id": name, "text": "x", "confidence": "Unsourced", "load_bearing": True} for name in ("C1", "C2")
+        ]
+        data = {"position": "Text [C1].", "claims": claims, "probabilities": {}}
+        setting = {"name": "k", "coverage": {"CIS": {"status": "required", "claim": "C2"}}}
+        with tempfile.TemporaryDirectory() as temporary:
+            folder = Path(temporary) / "p1"
+            for fields in (
+                {"settings": [{"name": "k", "held": "no", "held_claim": "C2"}]},
+                {"settings": [{"name": "k", "interaction_claim": "C2"}]},
+                {"settings": [setting]},
+                {"interactions": [{"mechanism": "m", "claim": "C2"}]},
+                {"base_rates": {"F1": {"events": 1, "of": 5, "claim": "C2"}}},
+                {"resolved": {"F1": {"answer": "yes", "claim": "C2"}}},
+            ):
+                with self.subTest(fields=fields):
+                    with mock.patch.object(advise, "validate_base_rates", return_value={}), \
+                            mock.patch.object(advise, "validate_resolved", return_value={}):  # fmt: skip
+                        advise.Ask._accept_position(data | fields, folder, [])
+            for bad in (
+                data, data | {"settings": [{"name": "C2"}]}, data | {"settings": "C2"}, data | {"unresolved": "C2"},
+                data | {"position": "Text.", "settings": [setting, {"held_claim": "C1"}]},
+            ):  # fmt: skip
+                with self.subTest(bad=bad), self.assertRaisesRegex(advise.AdviseError, "does not cite load-bearing"):
+                    advise.Ask._accept_position(bad, folder, [])
+
+    def test_a_deeply_nested_field_does_not_exhaust_the_stack(self):
+        nested = {"claim": "C1"}
+        for _ in range(5000):
+            nested = [nested]
+        self.assertEqual(advise.field_citations(nested), {"C1"})
+
     CLAIMS = {
         "C1": {"id": "C1", "source": {"type": "url", "location": "https://example.com"}},
         "C2": {"id": "C2", "confidence": "Unsourced"},

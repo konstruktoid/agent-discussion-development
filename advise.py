@@ -433,8 +433,20 @@ def validate_programs(claims: list[dict[str, Any]], label: str) -> None:
         )
 
 
-def validate_draft(topic_dir: Path, name: str = "draft.md") -> None:
-    """Check that the draft and the claims file agree with each other."""
+def field_citations(data: Any, key: str = "") -> set[str]:
+    """The claims cited in a position's settings, interactions, base rates and settled predictions, as sent."""
+    if isinstance(data, dict):
+        return set().union(*(field_citations(value, name) for name, value in data.items()))
+    if isinstance(data, list):
+        return set().union(*(field_citations(value) for value in data))
+    return {data} if isinstance(data, str) and key in ("claim", "held_claim", "interaction_claim") else set()
+
+
+def validate_draft(topic_dir: Path, name: str = "draft.md", elsewhere: set[str] = frozenset()) -> None:
+    """Check that the draft and the claims file agree with each other.
+
+    A load-bearing claim cited only elsewhere in the reply counts, once the draft itself cites a load-bearing claim.
+    """
     claims = {claim["id"]: claim for claim in cc.load_claims(topic_dir / "claims.json")}
     draft = topic_dir / name
     if not draft.is_file():
@@ -449,11 +461,8 @@ def validate_draft(topic_dir: Path, name: str = "draft.md") -> None:
     if unknown := sorted(cited - claims.keys()):
         raise AdviseError(f"{name} cites claims that do not exist: {', '.join(unknown)}")
     validate_programs(list(claims.values()), name)
-    if unused := sorted(
-        claim_id
-        for claim_id, claim in claims.items()
-        if claim["load_bearing"] and claim_id not in cited
-    ):
+    load_bearing = {claim_id for claim_id, claim in claims.items() if claim["load_bearing"]}
+    if unused := sorted(load_bearing - cited - (elsewhere if load_bearing & cited else set())):
         raise AdviseError(f"{name} does not cite load-bearing claims: {', '.join(unused)}")
     if (words := len(text.split())) > MAX_WORDS:
         print(
@@ -1910,7 +1919,8 @@ class Ask(Flow):
         folder.mkdir(exist_ok=True)
         write_json(folder / "claims.json", {"claims": data.get("claims")})
         (folder / "position.md").write_text(position + "\n", encoding="utf-8")
-        validate_draft(folder, "position.md")
+        fields = [data.get(field) for field in ("settings", "interactions", "base_rates", "resolved")]
+        validate_draft(folder, "position.md", field_citations(fields))
         claims = cc.load_claims(folder / "claims.json")
         if not any(claim["load_bearing"] for claim in claims):
             raise AdviseError(f"{folder.name} marks no claim load-bearing, so nothing in it can be tested")

@@ -647,6 +647,12 @@ class PositionTest(unittest.TestCase):
                 with self.subTest(bad=bad), self.assertRaisesRegex(advise.AdviseError, "does not cite load-bearing"):
                     advise.Ask._accept_position(bad, folder, [])
 
+    def test_a_deeply_nested_field_does_not_exhaust_the_stack(self):
+        nested = {"claim": "C1"}
+        for _ in range(5000):
+            nested = [nested]
+        self.assertEqual(advise.field_citations(nested), {"C1"})
+
     CLAIMS = {
         "C1": {"id": "C1", "source": {"type": "url", "location": "https://example.com"}},
         "C2": {"id": "C2", "confidence": "Unsourced"},

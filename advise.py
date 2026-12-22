@@ -433,13 +433,20 @@ def validate_programs(claims: list[dict[str, Any]], label: str) -> None:
         )
 
 
-def field_citations(data: Any, key: str = "") -> set[str]:
+def field_citations(data: Any) -> set[str]:
     """The claims cited in a position's settings, interactions, base rates and settled predictions, as sent."""
-    if isinstance(data, dict):
-        return set().union(*(field_citations(value, name) for name, value in data.items()))
-    if isinstance(data, list):
-        return set().union(*(field_citations(value) for value in data))
-    return {data} if isinstance(data, str) and key in ("claim", "held_claim", "interaction_claim") else set()
+    cited = set()
+    # A model decides how deeply its reply nests, so recursion could exhaust the stack.
+    pending = [("", data)]
+    while pending:
+        key, value = pending.pop()
+        if isinstance(value, dict):
+            pending.extend(value.items())
+        elif isinstance(value, list):
+            pending.extend(("", item) for item in value)
+        elif isinstance(value, str) and key in ("claim", "held_claim", "interaction_claim"):
+            cited.add(value)
+    return cited
 
 
 def validate_draft(topic_dir: Path, name: str = "draft.md", elsewhere: set[str] = frozenset()) -> None:

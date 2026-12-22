@@ -1,390 +1,201 @@
 # Orchestration
 
-`orchestrate.sh` runs a discussion between two participants against one Markdown record, then has
-the analyst write an advisory and the challenger file its dissent against it. It replaces manual
-copying between sessions.
-
-The advisory is the output. The record is how it was arrived at.
+How to operate `advise.py`, what each session may do, and where the protection ends. The method is
+in `README.md`.
 
 ## Requirements
 
-| Component | Command | Purpose |
-|-----------|---------|---------|
-| Claude Code | `claude` | Interface for a slot declared `--agent claude`. Invoked with `-p` for a single non-interactive turn. |
-| GitHub Copilot CLI | `copilot` | Interface for a slot declared `--agent copilot`. Invoked with `-p` for a single non-interactive turn. |
-| Git | `git` | Records one commit per turn. Required unless `--no-commit` is passed. |
-| jq | `jq` | Optional. Extracts cost and token counts from each interface's JSON output. |
-
-The script checks for the commands it needs before doing any work and exits 127 naming the missing
-one. Only the interfaces the configured slots actually use are required: a run with both slots on
-`claude` does not need `copilot` installed. A missing `jq` is reported as a warning and the run
-continues.
-
-Each interface in use must already be authenticated. The script does not manage credentials.
-
-Both interfaces are invoked with network access, because the participants are required to research
-the topic rather than argue from the record alone. Copilot runs with `--allow-all-urls`, and Claude
-Code has its own web tools. A run in an environment without network access still completes, but every
-claim about the world in it will be tagged `[Unsourced]`.
-
-## Participants, Roles, and Slots
-
-A participant is a **slot**, and a slot carries four independent values:
-
-| Value | Set by | Used for |
-|-------|--------|----------|
-| Slot id | `--slot` | Column 2 of the state file, the log filename, `--first`. |
-| Role | `--role` | Which rules file the turn cites, and who writes the advisory. |
-| Display name | `--name` | The `[Name, date]` tag, the prompts, the commit message subject. |
-| Interface | `--agent` | Which binary runs, and which JSON shape `extract_usage` parses. |
-| Model | `--model` | The `--model` argument passed to that binary. |
-
-### The Roles
-
-The two roles are not symmetric, and the asymmetry is the point.
-
-| Role | Rules | Does |
-|------|-------|------|
-| `analyst` | `roles/analyst.md` | Keeps a recommendation on the record from its first turn. Writes `<topic>-ADVICE.md`. |
-| `challenger` | `roles/challenger.md` | Attacks the recommendation, its evidence, and its unstated assumptions. Appends the dissent to the advisory. |
-
-Exactly one slot of each role is required. The script rejects two analysts and two challengers with
-status 65: two analysts produce two recommendations that nobody tested, and two challengers produce
-objections to nothing. Neither ends with an advisory.
-
-Roles decide the run's structure, so several options follow from them rather than being set
-separately:
-
-- The analyst opens, because the challenger has nothing to attack until a recommendation exists.
-  `--first` overrides this, and the opening prompt adapts: a challenger that opens states the bar a
-  recommendation will have to clear rather than proposing one.
-- The analyst writes the advisory and the challenger writes the dissent. There is no `--closer`
-  option: the role already determines it, and letting the challenger write the advisory would
-  contradict the rules it operates under.
-
-Role defaults follow declaration order, not the slot id: the first slot declared is the analyst, the
-second is the challenger. A role is a job in the discussion and has nothing to do with which binary
-runs.
-
-### Separating Identity From Interface
-
-Separating the four values is what allows one interface to occupy both slots. When the id, the
-binary, and the model are one identifier, the only discussion the script can express is one between
-two different interfaces.
-
-`--role`, `--agent`, `--model`, and `--name` modify the most recently declared `--slot`. Declaring
-one before any `--slot` is a usage error rather than a default.
-
-Two slots may share an interface and a model. They may not share an id, a display name, or a role:
-the record identifies a turn by the display name, the state file by the id, and the closing phase by
-the role, so a collision makes the participants indistinguishable to one of the three. The script
-rejects each collision before running anything.
-
-Omitting `--slot` entirely selects the default pair:
-
-```bash
---slot claude  --agent claude  --model "${CLAUDE_MODEL}"  --name "Claude Code" --role analyst
---slot copilot --agent copilot --model "${COPILOT_MODEL}" --name Copilot      --role challenger
-```
-
-Because the default ids are `claude` and `copilot`, existing state files resume unchanged.
-
-## Usage
-
-Ask a topic:
-
-```bash
-./orchestrate.sh --topic verification-oracles \
-  --subject "How should an agent demonstrate correctness in a domain with no automated oracle?" \
-  --rounds 3
-```
-
-The subject is the question you want answered, not a title. "What should we do about X, given Y" is
-a subject. "X" is not: the analyst has to guess what you wanted to know, and the guess goes into the
-advisory as an unstated assumption.
-
-Continue an existing discussion:
-
-```bash
-./orchestrate.sh --topic verification-oracles --rounds 3
-```
-
-Run one model against itself, with the format held constant:
-
-```bash
-./orchestrate.sh --topic self-play --subject "..." --rounds 3 \
-  --slot claude-a --agent claude --model opus --name "Claude A" --role analyst \
-  --slot claude-b --agent claude --model opus --name "Claude B" --role challenger
-```
-
-Run two interfaces with both models pinned:
-
-```bash
-./orchestrate.sh --topic cross-family --subject "..." --rounds 3 \
-  --slot claude  --agent claude  --model opus          --name "Claude Code" --role analyst \
-  --slot copilot --agent copilot --model gpt-5.3-codex --name Copilot       --role challenger
-```
-
-Discuss the repository itself, keeping it out of the advisory corpus:
-
-```bash
-./orchestrate.sh --topic harness-cost --dir meta --subject "..." --rounds 3
-```
-
-Inspect the generated prompts without invoking either agent:
-
-```bash
-./orchestrate.sh --topic verification-oracles --subject "..." --dry-run
-```
-
-Options are listed by `./orchestrate.sh --help`. `CLAUDE_MODEL` and `COPILOT_MODEL` supply the
-default model for a slot that does not state one; `--model` overrides them per slot.
-
-Pin `COPILOT_MODEL`. Its default is `auto`, and a router then selects a model per invocation, so a
-participant named once in the record may be several models across a run. `meta/repository-future.md`
-records a discussion in which this happened and went unnoticed for two rounds.
-
-### Exit status
-
-| Status | Meaning |
-|--------|---------|
-| 0 | The run completed, or `--dry-run` and `--help` finished. |
-| 64 | Usage error: a missing or unknown option, or an option given without its value. |
-| 65 | An option value failed validation. |
-| 69 | The discussion record is missing and no `--subject` was given, the working copy is not a git repository, or an agent exited non-zero. |
-| 73 | The log directory could not be created. |
-| 127 | A required command is not installed. |
-
-`--topic` and `--dir` both become path components, so each is validated against
-`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$` with `..` rejected. `--rounds` and `--tail` reach arithmetic
-evaluation, so both must be digits. A value that fails either check is rejected rather than trimmed,
-and the run stops before any file is touched.
-
-Slot values are validated on the same principle, each against what it reaches:
-
-| Value | Pattern | Reaches |
-|-------|---------|---------|
-| Slot id | `^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$`, `..` rejected | A log filename, a state file column, an associative array key. |
-| Role | `analyst` or `challenger` | Which rules file the prompt cites, and the closing phase. |
-| Model | `^[A-Za-z0-9][A-Za-z0-9._:/-]{0,63}$` | An agent's argument vector. |
-| Display name | `^[^[:cntrl:]]{1,64}$` | A prompt and a commit message subject. |
-
-A slot id is validated when `--slot` is parsed rather than later, because it becomes an array key the
-moment it is accepted. Declaring more than two slots, declaring one twice, giving fewer than two,
-giving a slot whose id is not an interface name without an explicit `--agent`, and giving two slots
-the same role, are each rejected with status 65.
-
-An agent that exits non-zero stops the run at that turn. Its diagnostics are printed, the turns
-already committed remain committed, and a row is written to the state file recording what the failed
-turn cost. A turn can spend money and produce no text: a session limit ended round 2 of
-`meta/repository-direction-rerun` after 0.5052575 United States dollars and 4,191 output tokens
-(`api_error_status` 429 in `meta/.logs/repository-direction-rerun-r2-claude.json`, 2026-08-08).
-Discarding that row would leave the state file understating the run.
-
-## Execution Model
-
-One round is one turn per agent. Turns run in sequence, and the script waits for each interface to
-exit before starting the next. Two agents never hold the file at the same time.
-
-Each turn receives a generated prompt containing:
-
-1. The participant's name, its role, and the current date.
-2. A reference to its role rules, to `DISCUSSION-PROMPT.md` for turn taking, evidence, closure, and
-   response rules, and to `instructions/written_language_instructions.md` for writing standards.
-3. The research clause: investigate outside the record, cite what you find, date anything about the
-   future.
-4. The turn budget: the current turn number and the maximum set by `--rounds`.
-5. The line number where material new to that agent begins.
-6. A write scope: the discussion record only, not the advisory.
-
-The final turn of the budget receives different closing instructions from every earlier turn. Earlier
-turns are told how to close on convergence. The final turn is told that the budget ends with it, and
-that it must state the recommendation as it stands rather than produce a status report. An exhausted
-budget is not a reason to withhold a recommendation, and the advisory is written from that turn.
-
-After each turn the script appends one tab-separated row to `<dir>/.state/<topic>.tsv`. The next turn
-by that agent resumes from its recorded line count, so neither participant re-reads material it has
-already answered.
-
-The advisory turn is the exception: it reads the record from line 1. Every other turn is answering
-the turn before it, and a line offset is the right scope for that. The advisory is not answering
-anything. Its corrections, its rejected options, and its account of where the challenger objected and
-was answered are spread across the discussion, so an analyst resuming from its own last turn would
-write them from the final exchange alone.
-
-| Field | Content |
-|-------|---------|
-| 1 | Round number, or `advice` or `dissent` for a closing turn. Round `0` marks a seeded resume point. |
-| 2 | Slot id, not the interface: two slots on one interface must stay distinguishable here, and this is the column `resume_line` matches on. |
-| 3 | Discussion record line count before the turn, or `-` for a closing turn. |
-| 4 | Line count after the turn, `-` for a closing turn, and `-` for a failed turn. |
-| 5 | Wall-clock seconds, measured by the script around the invocation. |
-| 6 | Cost reported by the interface. |
-| 7 | Cost unit: `usd` for Claude Code, `aiu` for Copilot AI units. |
-| 8 | Input tokens, including cache reads and cache writes. |
-| 9 | Output tokens. |
-
-Unavailable quantities are recorded as `-` rather than `0`, so an absent measurement is never read as
-a zero one. Copilot does not report input tokens, so field 8 is `-` for its turns.
-
-A numeric field 3 with `-` in field 4 identifies a failed turn, since a closing turn carries `-` in
-both. Its cost counts in the per-slot totals, because it was spent. `resume_line` ignores it, so the
-slot re-reads from the line it started at when the run is resumed.
-
-Both interfaces run with `--output-format json`, and the transcript goes to
-`<dir>/.logs/<topic>-<phase>-<slot>.json` rather than to the console. The filename carries the slot
-id, not the interface, so two slots sharing an interface do not overwrite each other's transcript.
-Which parser runs is chosen by the slot's interface: Claude Code emits one result object carrying
-`total_cost_usd` and `usage`; Copilot emits JSONL whose `session.usage_checkpoint` records carry
-`totalNanoAiu`. Extraction requires `jq`. Without it the script still runs and records `-` for every
-reported quantity, since wall time is measured independently.
-
-A transcript is a full record of what an agent read and wrote, so the log directory is created with
-mode 0700 and is untracked. Nothing in it is committed.
-
-The state file is committed with the record and the advisory in each turn's commit, so a run leaves
-nothing uncommitted behind it. Its rows are the only account of what a run cost, and they are worth
-no more than the history that keeps them.
-
-## Termination and Closure
-
-The closure conditions are stated in `DISCUSSION-PROMPT.md` and applied by the participants. The
-script detects two observable results of them and stops the run:
-
-- An agent appends a line containing `[CLOSE]`.
-- An agent appends nothing.
-
-The script also stops at the round cap set by `--rounds`, which supplies the turn budget.
-
-The intended ending is convergence: a recommendation is on the record, and the challenger has either
-accepted it or has a dissent to file rather than an objection to raise. A run that ends at the round
-cap has not converged, and the advisory it produces carries more open questions.
-
-Closure then runs in two turns, in an order fixed by the roles rather than by who spoke last:
-
-1. The analyst writes `<dir>/<topic>-ADVICE.md` to the structure in `templates/ADVICE.md`, leaving
-   the `Dissent` heading empty.
-2. The challenger appends `Dissent by <name>` beneath it.
-
-A single writer prevents the duplicate independent summaries recorded in an earlier session, where
-both participants wrote coherent summaries of the same record and no mechanism flagged the
-duplication.
-
-## Why Turns Rather Than a Clock
-
-An earlier version of `DISCUSSION-PROMPT.md` specified a 30-minute limit, one-minute polling, and
-closure after five minutes without a new entry. Those rules are removed. The polling agent watched
-one file while the other participant wrote to a different one, reported no new entries, and was
-correct about the file it watched.
-
-Wall-clock time does not measure discussion progress. A polling agent consumes credits while waiting
-and produces nothing, and an agent cannot reliably observe elapsed time or another process's writes
-from inside a single invocation. Turns are the quantity that consumes credits and produces content,
-and an invocation boundary is something both the agent and the script can observe.
+| Component | Needed for |
+|-----------|------------|
+| Python 3.11 or later | Everything. No packages. |
+| `claude` | The author, the first reviewer, and `claude:` panel members. Must support `--restricted`; its flags were read from version 2.1.353. |
+| `copilot` | A second reviewer or a panel member on that interface. Its flags were read from version 1.0.129. |
+| `git` | One commit per phase, unless git ignores the directory, which it does for `advice/` by default. Not needed with `--no-commit`. |
+| `pdftotext` | Sources that are PDF files. Without it they are `source-unreadable`. |
+
+Each interface must already be signed in. The script does not handle credentials.
+
+## Commands
+
+| Command | Effect |
+|---------|--------|
+| `ask "QUESTION" --with I:M --with I:M` | Runs every phase of the question that has not completed, then writes `RESULT.md`. |
+| `new TOPIC` | Creates `advice/TOPIC/CRITERIA.md`. |
+| `run TOPIC` | Runs every phase that has not completed, then writes `ADVICE.md`. |
+| `check TOPIC` | Fetches the sources again and repeats the checks, for a topic or a question's directory. No model is involved. Without `--context` it uses the one recorded by the run, and a run made without one runs its approved commands in a scratch directory again. It stops before rewriting anything when a claim has a file source and no context is known. A finished `ADVICE.md` or `RESULT.md` is rewritten with the new results. |
+| `summarize TOPIC` | Asks the summary's model again and rewrites `summary.md` and `RESULT.md` for a question's directory, leaving every earlier phase as it is. It stops when the question has not finished its replies. Without `--context` it uses the one recorded by the run. Takes `--max-usd` and `--no-commit`. |
+| `decide TOPIC applied\|rejected\|deferred` | Appends to `advice/DECISIONS.tsv`. `applied` requires `--url`. `--recheck` is always required. |
+| `report` | Totals the decisions and lists the topics whose recheck date has passed. |
+
+| Option of `ask` | Meaning |
+|-----------------|---------|
+| `--with INTERFACE:MODEL` | A panel member. 2 to 4, all different. The first also writes the frame, and the second the summary. `auto` is refused. |
+| `--output forecast\|suggestion\|both` | Default `both`. |
+| `--context DIR` | Readable by every model. It must not contain `advice/` or lie inside this question's directory, or the models could read each other's positions. |
+| `--exclude-url URL` | An address the panel must not use, with everything under it on the same host (`example.com/a` covers `example.com/a/b`, not `example.com/ab` or `example.com.au`). With a query, it covers that page whenever the same parameters are given, in any order; `utm_*` and click identifiers are ignored. A wildcard or an IPv6 address is refused. Repeat for more. Every model is told, Copilot is also given `--deny-url`, and a reply that cites one is refused. Claude Code has no per-address block, so a Claude model can still read the page without citing it. |
+| `--max-lookups N`, `--max-usd N`, `--no-commit` | As for `run`. `--max-usd` applies to each Claude Code session; Copilot sessions have no enforced limit. |
+
+`ask.json` records the question, the output, the panel, and the excluded addresses. Resuming with a
+different output, panel, or excluded address stops the run and prints the options it was started with.
+
+The frame is shown in the terminal. Type `a` to accept it, `e` to edit `frame.json` in `$VISUAL` or
+`$EDITOR`, or `q` to stop and keep it. Without a terminal the run stops before any research.
+
+| Option of `run` | Meaning |
+|-----------------|---------|
+| `--second-reviewer INTERFACE:MODEL` | Required, or set `ADVICE_SECOND_REVIEWER`. Choose a strong model from another family. `auto` is refused, because a router can change the model between calls. |
+| `--author-model MODEL` | Used by the author and the first reviewer. Default `CLAUDE_MODEL`, then `opus`. |
+| `--context DIR` | The directory the advice is about. The author can read it, `file` sources resolve inside it, and commands run with it as their read-only working directory. |
+| `--max-lookups N` | Web lookups the author is told to stay under. Default 20. An instruction, not a limit. |
+| `--max-usd N` | Spending limit for each Claude Code session, enforced by Claude Code. Default 5. |
+| `--no-commit` | Leaves the files uncommitted. |
+
+A stopped run continues when repeated. A phase counts as complete only after the script has
+validated its output and recorded it in `progress.json`, so a file left by a failed session is not
+taken as done. To redo a phase, delete one of its outputs: that phase reruns, and every later phase
+reruns from scratch, because it depended on the old output. Before rerunning, the later phases are
+removed from `progress.json`, so a redo that fails does not look complete. A fresh clone lacks the
+saved sources, which are not committed, so the evidence check runs again there. `run` checks the evidence twice and asks
+about each command both times, because the claims can change in between.
+
+## Permissions
+
+| Session | Can | Cannot |
+|---------|-----|--------|
+| Author | Search and fetch the web, read the topic and context directories, write the files named for the phase | Run commands, write `checks.json` or a review, use MCP servers |
+| Reviewer | Read a temporary copy of the criteria, draft, claims, checks, and sources | Run commands, use the web, write files, see the other review |
+| Panel member, frame and research | Search and fetch the web, read a temporary copy of the question and frame, read the context directory | Run commands, write files, see another member's work |
+| Panel member, reply | Search and fetch the web, read a temporary copy of the positions, checks, and sources, read the context directory | Run commands, write files |
+| Panel member, disprove and summary | Read a temporary copy of the positions, checks, and sources, read the context directory | Run commands, use the web, write files |
+
+A page a reply cites with its exact words (`https://example.org/page: "the words"`) is fetched by the script, which looks the words up and reports the result like any other quote.
+
+Panel members reply with JSON, except for the summary, and the script writes their files after
+validating them. For Copilot
+research, web search is served by the built-in GitHub MCP server, so that server stays on and the
+other built-in server, `githubiq`, is turned off. Only `view`, `grep`, `glob`, `web_search`, and
+`web_fetch` are available to the model; the server's GitHub tools are not, and the shell is denied.
+Every other Copilot session turns off all built-in servers. Copilot still starts servers from your
+own MCP configuration, but their tools are not made available.
+
+The earlier format gave both participants a shell and unrestricted web access, and each read what the
+other wrote. A page that carried instructions could therefore reach two sessions able to run
+commands. Here the only session that reads the web cannot run anything, and the sessions that read
+its output can only answer.
+
+Commands come from `claims.json`, which a model wrote after reading the web. On Linux with
+bubblewrap (`bwrap`) each runs without asking, with no shell, in a sandbox: the system directories
+and `/etc` and `/sys` read-only, the context directory read-only at `/work`, an empty writable `/tmp`
+that is lost afterwards, no network, no home directory, no environment variables, no other processes,
+and a 600 second limit. The script probes `bwrap` first. If it cannot create namespaces, which some
+distributions restrict, each command is shown as its argument list and runs only after you type
+`yes`, as you, with your environment, and without a terminal none runs. In both cases `checks.json`
+records `approval` as `sandbox` or `person`. A command that needs the network or a file outside the
+context fails in the sandbox; a URL source is the way to check a web page. A claim whose command names
+a program not installed in `/usr/local/bin`, `/usr/bin`, `/bin`, `/usr/sbin`, or `/sbin` is refused
+when the reply arrives, because a shell function, an alias, or a program in your home directory does
+not exist in the sandbox. Without bubblewrap your own `PATH` is checked instead.
+
+The number of refused tool calls is recorded per session and printed as a warning when it is not
+zero. In the earlier format the analyst's research was refused for a whole run before anyone noticed.
+
+## Files
+
+In a question's directory:
+
+| File | Written by | Committed |
+|------|------------|-----------|
+| `ask.json` | Script: the question, the output, the panel, and the excluded addresses | Yes |
+| `frame.json` | First model, then you | Yes |
+| `predictions.json` | First model, then you, only when the frame defers its predictions | Yes |
+| `pN/position.md`, `pN/claims.json`, `pN/initial.json`, `pN/estimate.json`, `pN/disproof.json`, `pN/final.json` | Script, from member N's replies | Yes |
+| `pN/checks.json` | Script | Yes |
+| `pN/sources/` | Script | No |
+| `summary.md` | Second model | Yes |
+| `RESULT.md` | Script | Yes |
+| `progress.json`, `state.tsv` | Script | Yes |
+| `.logs/` | Script. Full transcripts, mode 0700. | No |
+
+In `advice/TOPIC/`:
+
+| File | Written by | Committed |
+|------|------------|-----------|
+| `CRITERIA.md` | You | Yes |
+| `draft.md`, `claims.json`, `response.json` | Author | Yes |
+| `checks.json` | Script | Yes |
+| `sources/` | Script, replaced at each check | No. Full pages are other people's text. |
+| `review-a.json`, `review-b.json`, `rebuttal-a.json`, `rebuttal-b.json` | Script, from the reply | Yes |
+| `ADVICE.md` | Script | Yes |
+| `state.tsv` | Script, one row per session, including failed ones | Yes |
+| `progress.json` | Script, the phases that completed and the context directory, relative to the repository | Yes |
+| `.logs/` | Script. Full transcripts, mode 0700. | No |
+
+A commit covers the topic directory only, so other staged work is not included. `advice/` is in `.gitignore`: a question's files are not committed, because they can cite unofficial copies of benchmarks. To keep one in history, add that file by name with `git add -f`; later phases then commit changes to the files you added and nothing else. Command output is written to `command-output.json`, and logs to `.logs/`; neither is ever committed, so do not add them. A resumed `ask` or `run` without `--context` uses the context the first run recorded.
+
+## Checks
+
+| Quote result | Meaning |
+|--------------|---------|
+| `quote-found` | The words are in the source, ignoring case, spacing, and typography. |
+| `quote-missing` | The source was read and the words are not in it. |
+| `quote-too-short` | Fewer than 20 characters. A figure alone matches by accident. |
+| `source-unreadable` | The source could not be fetched or converted. The reason is in `checks.json`. |
+| `short-quote-found` | Only for evidence quoted in a disproof or reply: a phrase of 8 to 19 characters found as whole words. It is weaker than `quote-found`, which needs 20 characters. |
+| `unsourced` | The claim names no source. |
+
+A disproof must give evidence the script can check: a quote from a page or saved source, or a claim
+whose quote was found or whose command passed. A disproof with neither, such as a path into the
+collection with a paraphrase, is refused and the member is asked once to repair it.
+
+A disproof whose evidence quotes a page or saved source in words the check did not find, for any
+status other than `quote-found` or `short-quote-found`, counts as `unsupported`, not `disproved`.
+`RESULT.md` gives the check that would settle it: find the quoted words in the cited source.
+
+Requests to one host are spaced at least 2 seconds apart. A `429` or `503` is retried up to three
+times, after the server's `Retry-After` or a doubling wait from 5 seconds, capped at 60.
+
+A command is `passed` when it exits 0 and its output contains `expect`, and otherwise `failed`. It is
+`not-run` when it needed approval and you did not give it.
+
+`check` is worth repeating before acting on old advice. arXiv:2603.12123 reported a significant
+advantage in its first version, and its second version, dated 2026-10-01, withdrew it. An unversioned
+URL returns the new text, and the old quote is then missing.
 
 ## Cost
 
-Every turn is a separate agent session with no shared cache. A three-round run is six turns plus two
-closing turns.
-
-The script prints per-slot totals at the end of a run and records per-turn figures in the state file.
-Costs are summed within a unit and never across units: Claude Code reports United States dollars,
-Copilot reports AI units, and the two are not convertible here. Comparing participants on cost across
-interfaces is therefore not possible from these numbers. Comparing successive runs of the same
-participant is, and so is comparing two slots that share an interface.
-
-What the existing measurements in `meta/.state/` show:
-
-- Cost tracks invocations multiplied by tool-use iterations per invocation, not the length of the
-  record. In one turn, a 5,801-byte record accounted for under two percent of 85,244 input tokens.
-- The closing turn was the most expensive in the corpus at 177,140 input tokens. It is the first
-  place to look when a run costs more than it should.
-- Requiring research raises per-turn cost, because each search or fetch is another tool-use iteration
-  resubmitting the accumulated context. This is a deliberate trade: an unresearched advisory is
-  cheaper and worth less.
-
-`--rounds` defaults to 3, which is eight invocations with the closing phase, and is the shortest run
-that yields a recommendation, an attack, and a revision. Extend a discussion that is still moving
-rather than starting long. The state file makes a later run continue where the previous one stopped.
-
-The recorded figures establish what a run cost. They do not establish what it was worth. Nothing in
-the state file measures whether the advice was taken, and a run that produces agreement by
-restatement costs the same as one that produces a correction.
+`state.tsv` records what each interface reports: United States dollars for Claude Code and AI credits
+for Copilot. The total converts credits at 0.01 United States dollars, the rate in
+[GitHub's billing documentation](https://docs.github.com/en/copilot/concepts/billing-and-usage/organizations-and-enterprises/billing).
+It is an estimate: included credits and plan discounts are not considered.
 
 ## Limits
 
-The script does not enforce the append-only rule. It instructs each agent to append and commits after
-every turn, so an overwrite is recoverable through `git diff` and `git revert`, but nothing prevents
-it. Running with `--no-commit` removes that recovery path.
+- The author reads the context directory and can fetch any URL. A page that carries instructions could
+  try to make it send file contents out in a URL. Use a context directory whose contents are public.
+- Reviewers have no web access, so they cannot find evidence the author missed. They can report that
+  an option or an assumption was not examined.
+- The script fetches HTTPS URLs that resolve to public addresses, and connects to the address it
+  checked. Behind an HTTPS proxy the proxy resolves the name, and the check does not apply.
+- Researching models fetch pages themselves, outside this check. Copilot research runs with
+  `--allow-all-urls`. Use a machine whose network gives no access worth protecting.
+- A page that needs a browser, a sign-in, or JavaScript is `source-unreadable` or `quote-missing`.
+- Copilot's path restriction allows the system temporary directory by default. Only one session's copy
+  exists there at a time, and sessions run one after another.
+- A reply that does not match the expected structure stops `run`. In `ask`, the model is asked once,
+  without web access, for a corrected reply, and a second failure stops the run. The error that
+  caused the repair is in `.logs/PHASE-repair-pN.reason`, the transcripts are in `.logs/`, and
+  repeating the run repeats the failed session. A summary with a `## Forecast` heading when the
+  frame skipped the forecast is repaired the same way.
+- The script guesses a model's family from its name, and warns when two look alike or one is unknown.
+  It refuses only an identical one.
+- The disprove pass labels positions `P1`, `P2`, but a model may recognise its own style or another's.
 
-Write scope is likewise instruction-based. Copilot CLI requires `--allow-all-tools` and
-`--allow-all-urls` in non-interactive mode. Claude Code runs with `--permission-mode acceptEdits`
-plus `--allowedTools WebSearch WebFetch Bash`. Both can therefore search the web, fetch pages, run
-commands, and write outside the discussion record if a turn goes wrong. Run the script in a
-repository you are willing to revert, and do not run it in one holding credentials you would not
-show a web request.
+## Tests
 
-The Claude Code grant is deliberate and was added after the first real run. `acceptEdits` approves
-file edits and nothing else, so the analyst's `WebSearch`, `WebFetch`, and `Bash` calls were refused
-on every turn of `meta/repository-direction.md` while the challenger ran unrestricted. Every external
-claim in that advisory came from the challenger, and the analyst recorded accepting its figures on
-report rather than on its own inspection. A format whose only citation check is one participant
-following the other's sources does not work when one participant cannot retrieve. The permission
-layer never sees the prompt, so requiring research in `DISCUSSION-PROMPT.md` grants nothing.
+```bash
+python3 -m unittest discover -s tests
+```
 
-The two interfaces are still not equally trusted by their own harnesses, and neither grant is
-narrowed to read-only operations. Tightening `Bash` to a command allowlist would fit the analyst's
-actual use, which is reading state files, counting words, and running `git log`, but an allowlist
-that blocks a legitimate check silently returns the format to the failure above.
-
-The roles are instructions, not mechanisms. Nothing stops an analyst from producing a survey instead
-of a recommendation, or a challenger from raising objections against claims nothing rests on. The
-structure of the advisory makes both failures visible to a reader, which is the available remedy.
-
-Nothing verifies a citation. A participant that cites a source the other does not check has made an
-unchecked claim wearing the appearance of evidence. The challenger is instructed to follow the
-citations the recommendation rests on, and that is the only check in the system.
-
-The script supports exactly two slots. Adding a third requires changing the alternation in the main
-loop to a rotation; the slot maps themselves already hold any number. A third role would also need
-its own place in the closing phase, which currently has exactly two turns.
-
-Two slots on one interface are separate participants to the script and to the record, but not to the
-interface. Each turn is still a fresh session with no shared cache, so neither slot can see the
-other's hidden reasoning, but nothing prevents an operator from reading the pair as more independent
-than it is. The state file records the id, the display name is in the record, and neither says which
-model produced a turn. The resolved model is not a recorded field.
-
-At roughly 1,000 lines the script is past the size at which shell stops being the right tool. Google's
-shell style guide sets the threshold near 100. The parts that argue for a move are the JSON
-extraction, which is already delegated to `jq`, the state file, which is structured data being read
-back with `awk`, and the slot configuration, which is a record type expressed as four parallel
-associative arrays. A third participant, a per-turn budget, or any reporting beyond per-slot totals
-would be the point to rewrite it in Python rather than extend it here.
-
-## Verification
-
-`shellcheck` and `bash -n` pass on the script. The repository configures no formatter and has no
-shell test suite, so neither was run. Behaviour was verified by executing the script: argument
-validation and dependency paths against the real repository, and the full round, closure, advisory,
-and dissent sequence against stub agent commands in a scratch git repository.
-
-The role and directory separation was verified the same way, by execution rather than by inspection:
-
-- A full run with the default pair produces round rows, an `advice` row for the analyst and a
-  `dissent` row for the challenger, per-slot log files, per-slot usage totals, and one commit per
-  turn with the advisory committed under the label `advisory`.
-- The analyst writes `<topic>-ADVICE.md` and the challenger appends to it, in that order, whichever
-  slot was declared first.
-- Rejection paths exit 64 or 65 with a named diagnostic: two analysts, two challengers, an unknown
-  role, `--role` before any `--slot`, `--role` with no value, `--dir` containing a slash, `..`, or a
-  traversal, and the removed `--closer` option.
-- `--dir meta` places the record, the advisory, the state file, and the logs under `meta/`, leaving
-  `discussions/` untouched.
-- `[CLOSE]` in round 1 stops the run and proceeds to the advisory phase.
-- `--dry-run` prints an opening prompt for the first turn and turn prompts thereafter, matching what
-  a real run would send.
-
-Verification used stub agents, so it establishes that the script routes, records, and terminates
-correctly. It establishes nothing about the quality of the advice two real agents produce under these
-roles. That is measured by reading an advisory and acting on it.
+The tests start no agent. They cover parsing, validation, the checks, the reviewers' and panel's
+copies, the tool lists, phase completion, every `ask` phase with supplied replies, and commit scope. They do not show that an interface honours its permission options or that the
+advice is any good.

@@ -1,14 +1,26 @@
 # Meta Discussions
 
-Discussions about this repository itself, kept out of `discussions/` so the advisory corpus holds
-only advice on real topics.
+Discussions about this repository itself, produced by the analyst and challenger format and the one
+before it. `advise.py` replaced both in December 2026. The records are kept as evidence and are not
+updated. They cite `orchestrate.sh`, `DISCUSSION-PROMPT.md`, and the earlier role files, which are in
+the history at commit `a70bf45`.
 
-Run one with `--dir meta`:
+## Corrections
 
-```bash
-./orchestrate.sh --topic harness-cost --dir meta \
-  --subject "What does a six-round run cost, and which turn should be cut first?" --rounds 3
-```
+Checked on 2026-12-19. Both errors are in the records below, and neither participant caught them.
+
+- **The 9.6 per cent figure is real.** `repository-direction-SOLO-ADVICE.md` withdrew it as absent
+  from arXiv:2505.17656, and `arm-comparison.md` cited that withdrawal as a session catching its own
+  fabrication. The figure is in section 4 of the paper: 9.6 per cent of the questions on which
+  Qwen2.5-14B made self-consistent errors led Llama3.1-70B to the same errors. The correction was
+  wrong, and the finding built on it does not stand.
+- **The context separation result was revised.** The records cite arXiv:2603.12123 for fresh-session
+  review beating same-session review, 28.6 against 24.6 per cent F1, p equal to 0.008. Version 2,
+  dated 2026-10-01, reports 28.6 against 27.1 per cent, p equal to 0.26, and attributes the earlier
+  advantage to one run.
+- **AI units appear to be convertible.** GitHub's SDK documentation describes `totalNanoAiu` as the AI
+  credit cost, and its billing documentation prices a credit at 0.01 United States dollars. On that
+  basis the first orchestrated run cost about 6.42 United States dollars against 8.03 for the solo run.
 
 ## Contents
 

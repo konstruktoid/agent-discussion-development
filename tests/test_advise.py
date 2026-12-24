@@ -1250,10 +1250,13 @@ class SettingsTest(unittest.TestCase):
         for bad in (
             {"value": None}, {"value": True}, {"value": ["1"]}, {"name": "init_on_free=1"},
             {"name": "init_on_free = 1", "value": ""}, {"name": "PermitRootLogin no", "value": "no"},
-            {"name": "k.r: 2", "value": "2"},
+            {"name": "k.r: 2", "value": "2"}, {"name": "PermitRootLogin: no", "value": ""},
+            {"name": "sysctl k.r: 2", "value": ""}, {"name": "/tmp: noexec", "value": ""},
         ):  # fmt: skip
             with self.subTest(bad=bad), self.assertRaises(advise.AdviseError):
                 advise.validate_settings(self.setting(bad), self.BENCHMARKS, self.CLAIMS, "p1")
+        sudo_rule = {"name": "%wheel ALL=(ALL) NOPASSWD: ALL", "value": ""}
+        advise.validate_settings(self.setting(sudo_rule), self.BENCHMARKS, self.CLAIMS, "p1")
 
     def test_rows_use_the_value_field_and_a_saved_position_without_one_is_still_read(self):
         no = {"CIS": {"status": "not_required", "claim": "C1", "version": "v"}}
@@ -1273,6 +1276,48 @@ class SettingsTest(unittest.TestCase):
                     for member, (name, value) in zip(panel, (first, second), strict=True)
                 }
                 self.assertEqual([row["disputed"] for row in advise.settings_coverage(panel, initial)], rows)
+
+    def test_a_value_left_in_the_name_is_matched_to_the_setting_another_model_gave_it_for(self):
+        held = {"name": "PermitRootLogin", "value": "no", "held": "yes", "held_claim": "C2",
+                "coverage": {"CIS": {"status": "required", "claim": "C1", "version": "v"}}}  # fmt: skip
+        panel = [advise.Participant("p1", "copilot", "gpt-6"), advise.Participant("p2", "claude", "opus")]
+
+        def rows(name):
+            new = {"name": name, "value": "", "held": "no",
+                   "coverage": {"CIS": {"status": "not_required", "claim": "C1", "version": "v"}}}  # fmt: skip
+            found = []
+            for first, second in ((held, new), (new, held)):
+                initial = {"p1": {"settings": [first]}, "p2": {"settings": [second]}}
+                found.append(advise.settings_coverage(panel, initial))
+            return found
+
+        for name in ("PermitRootLogin: no", "permitrootlogin no", "PermitRootLogin:no", "sshd PermitRootLogin=no"):
+            for found in rows(name):
+                with self.subTest(name=name):
+                    self.assertEqual([row["name"] for row in found], ["PermitRootLogin=no"])
+                    self.assertTrue(found[0]["disputed"] and found[0]["held_by"])
+                    self.assertEqual(found[0]["may_be_called_beyond"], [])
+        for name in (
+            "PermitRootLogin nobody", "XPermitRootLogin no", "Match User x PermitRootLogin no",
+            "backup.service PermitRootLogin=no",
+        ):  # fmt: skip
+            for found in rows(name):
+                with self.subTest(name=name):
+                    self.assertEqual(len(found), 2)
+
+    def test_a_value_left_in_the_name_joins_the_exact_setting_before_one_without_the_tool(self):
+        def setting(name, value, status):
+            return {"name": name, "value": value, "held": "no",
+                    "coverage": {"CIS": {"status": status, "claim": "C1", "version": "v"}}}  # fmt: skip
+
+        panel = [advise.Participant("p1", "copilot", "gpt-6"), advise.Participant("p2", "claude", "opus")]
+        short = [setting("k.r", "2", "required")]
+        full = [setting("sysctl k.r", "2", "not_required"), setting("sysctl k.r=2", "", "not_required")]
+        for first, second in ((short, full), (full, short)):
+            found = advise.settings_coverage(panel, {"p1": {"settings": first}, "p2": {"settings": second}})
+            with self.subTest(first=first[0]["name"]):
+                self.assertEqual({row["name"] for row in found}, {"k.r=2", "sysctl k.r=2"})
+                self.assertFalse(any(row["disputed"] for row in found))
 
     def test_the_same_value_written_differently_is_one_row(self):
         rows = self.coverage([("k.r=2", "not_required")], [("K.r = 2", "required")])
@@ -2261,6 +2306,25 @@ class ThirdRunTest(unittest.TestCase):
         self.assertIn(f"--deny-url={excluded[0]}", copilot)
         offline = advise.panel_command(self.PANEL[0], "p", False, None, 1, excluded)
         self.assertNotIn(f"--deny-url={excluded[0]}", offline)
+
+    def test_an_apostrophe_inside_an_address_is_part_of_it(self):
+        book, quoted = "https://example.com/O'Reilly", "https://example.com/a"
+        for prefix, url in (
+            (book, book), (book, "https://example.com/O%27Reilly/b"), (book, f"'{book}'"),
+            (quoted, f"'{quoted}'"), (quoted, f"['https://example.com/b','{quoted}']"), (quoted, f"{quoted}'s table"),
+            ("https://example.com/v?q=O'Reilly", "https://example.com/v?q=O'Reilly&p=2"),
+            (book, r"curl https://example.com/O\'Reilly/b"), (book, r"curl 'https://example.com/O'\''Reilly/b'"),
+            (quoted, f"'https://example.org/b'{quoted}"),
+        ):  # fmt: skip
+            for text in (url, json.dumps({"check": url})):
+                with self.subTest(prefix=prefix, text=text), self.assertRaises(advise.AdviseError):
+                    advise.refuse_excluded(text, [prefix], "p2")
+        for prefix, url in (
+            (book, "https://example.com/o/other"), (book, "https://example.com/O'Brien"),
+            ("https://example.com/'x", "https://example.com/unrelated"),
+        ):
+            with self.subTest(prefix=prefix, url=url):
+                advise.refuse_excluded(url, [prefix], "p2")
 
     def test_an_exclusion_names_one_host(self):
         self.assertEqual(

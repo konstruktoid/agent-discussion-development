@@ -675,8 +675,11 @@ def _setting_value(item: dict[str, Any], name: str, label: str) -> str:
         )
     value = value.strip()
     repeated = value and re.search(rf"[\s:=]{re.escape(value)}$", name, re.IGNORECASE)
-    if repeated or NAMED_VALUE.fullmatch(name):
-        raise AdviseError(f"{label} setting {name}: give the value in value only, and the name without it")
+    if repeated or NAMED_VALUE.fullmatch(name) or re.fullmatch(r"(?:\S+\s+)?[^\s:=]+:\s+.+", name):
+        raise AdviseError(
+            f"{label} setting {name}: give the value in value only, and the name without it or a colon; "
+            "a mount option is named with its path, such as /tmp noexec"
+        )
     return value
 
 
@@ -687,6 +690,21 @@ def _name_and_value(item: dict[str, Any]) -> tuple[str, str]:
         found = NAMED_VALUE.fullmatch(name)
         name, value = found.groups() if found else (name, "")
     return " ".join(name.split()), " ".join(value.split())
+
+
+def _without_value_in_name(name: str, value: str, valued: list[tuple[str, str]]) -> tuple[str, str]:
+    """A setting's name and value, told apart when a name without a value is another setting's name and value.
+
+    The tool may come first, so sysctl kernel.kptr_restrict=2 is kernel.kptr_restrict with the value 2. Any other word
+    is kept, because cron.service ProtectSystem=strict is not the same setting as ProtectSystem=strict.
+    """
+    if not value:
+        for tool in ("", r"(?:sysctl|sshd)\s+"):
+            for other, its_value in valued:
+                written = rf"{tool}{re.escape(other)}\s*[\s:=]\s*{re.escape(its_value)}"
+                if re.fullmatch(written, name, re.IGNORECASE):
+                    return other, its_value
+    return name, value
 
 
 def validate_interactions(
@@ -980,7 +998,8 @@ def validate_final(
     }  # fmt: skip
 
 
-WEB_ADDRESS = re.compile(r"https?://[^\s\"'<>)\]]+", re.IGNORECASE)
+# An apostrophe inside a word is part of an address, as in O'Reilly; any other one closes a quotation.
+WEB_ADDRESS = re.compile(r"https?://(?:[^\s\"'<>)\]]|'(?=\w)(?!https?://))+", re.IGNORECASE)
 # Text after an excluded address that makes it another address: r-docs, r2, C++ and C_(x), but not r. or r` or r**.
 CONTINUES = re.compile(r"[-._~]*(?:[^\W_]|[+#]|&(?!#?\w+;))|_\(\w|,_[^\W_]")
 TRACKING = re.compile(r"(?:utm_\w+|gclid|fbclid|msclkid)(?:=|$)")
@@ -1003,7 +1022,7 @@ def _url_parts(url: str) -> tuple[str, str, list[str]]:
 
     Both an excluded and a cited address end at the first character that WEB_ADDRESS stops at.
     """
-    bare = re.split(r"[#\\\"'<>)\]]", re.sub(r"^https?://", "", url.strip(), flags=re.IGNORECASE), maxsplit=1)[0]
+    bare = re.split(r"[#\\\"<>)\]]|'(?!\w)", re.sub(r"^https?://", "", url.strip(), flags=re.IGNORECASE), maxsplit=1)[0]
     address, _, query = bare.partition("?")
     authority, _, path = address.partition("/")
     host = re.match(r"[\w.-]*", urllib.parse.unquote(authority).rpartition("@")[2]).group().casefold().rstrip("._-")
@@ -1031,7 +1050,8 @@ def under_url(url: str, prefix: str) -> bool:
 
 def refuse_excluded(text: str, excluded: list[str], label: str) -> None:
     """Refuse a reply that cites a URL the person excluded, so a test question cannot lean on its own answer."""
-    for url in WEB_ADDRESS.findall(text):
+    # In a shell command an apostrophe is written \' or '\'', with each backslash doubled when the reply is JSON.
+    for url in WEB_ADDRESS.findall(re.sub(r"'\\+''|\\+'", "'", text)):
         for prefix in excluded:
             if under_url(url, prefix):
                 raise AdviseError(f"{label} cites {url}, which is under the excluded {prefix}: do not use it")
@@ -2379,10 +2399,12 @@ def settings_coverage(
     def withdrawn(member: Participant, claim: Any) -> bool:
         return (claim_status or {}).get(f"{Ask.label(member)}:{claim}", {}).get("status") == "withdrawn"
 
+    named = [_name_and_value(item) for member in panel for item in initial[member.name].get("settings") or []]
+    valued = [(name, value) for name, value in named if value]
     for member in panel:
         by = Ask.label(member)
         for item in initial[member.name].get("settings") or []:
-            shown_name, shown_value = _name_and_value(item)
+            shown_name, shown_value = _without_value_in_name(*_name_and_value(item), valued)
             name, value = shown_name.casefold(), shown_value.casefold()
             shown = f"{shown_name}={shown_value}" if shown_value else shown_name
             row = merged.setdefault(name, {}).setdefault(

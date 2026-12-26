@@ -103,8 +103,10 @@ def _validate_claim(claim: Any, seen: set[str]) -> None:
             raise ClaimError(
                 f"{claim_id} check argv must be a non-empty list of strings"
             )
-        if not isinstance(check.get("expect", ""), str):
-            raise ClaimError(f"{claim_id} check expect must be a string")
+        if not isinstance(check.get("expect"), str):
+            raise ClaimError(
+                f'{claim_id} check needs expect: the text its output must contain, or "" if exit status 0 settles it'
+            )
     if source is None and check is None and claim["confidence"] != "Unsourced":
         raise ClaimError(
             f"{claim_id} has no source and no check, so it must be Unsourced"
@@ -366,7 +368,8 @@ def fetch_url(url: str) -> str:
         return _pdf_to_text(body)
     try:
         text = body.decode(charset, "replace")
-    except LookupError:
+    except (LookupError, UnicodeError):
+        # Some codecs, such as idna, exist but cannot replace what they fail to decode.
         text = body.decode("utf-8", "replace")
     return html_to_text(text) if "html" in kind else text
 
@@ -453,7 +456,7 @@ def run_check(
     except (OSError, ValueError, subprocess.TimeoutExpired) as error:
         return {"status": "failed", "approval": approval, "output": str(error)[-OUTPUT_TAIL:]}
     output = (done.stdout + done.stderr).decode("utf-8", "replace")
-    passed = done.returncode == 0 and check.get("expect", "") in output
+    passed = done.returncode == 0 and check["expect"] in output
     return {
         "status": "passed" if passed else "failed",
         "approval": approval,

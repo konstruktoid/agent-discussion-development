@@ -1120,12 +1120,13 @@ def commit_title(label: str, name: str) -> str:
 
 
 def saved_sources(directory: Path) -> list[Path]:
-    """The saved source files that checks.json refers to, which git does not keep."""
+    """The sources directory and the saved files that checks.json refers to, which a fresh clone lacks."""
     path = directory / "checks.json"
     if not path.is_file():
         return []
     results = read_json(path).get("results") or {}
-    return [
+    # Every check creates the directory, so its absence shows a clone even when no source was saved.
+    return [directory / "sources"] + [
         directory / result["saved_as"]
         for result in results.values()
         if isinstance(result, dict) and isinstance(result.get("saved_as"), str)
@@ -1313,6 +1314,14 @@ class Flow:
         """Files to remove before a phase reruns because an earlier one did."""
         return self.outputs(phase)
 
+    def clear(self, phase: str) -> None:
+        """Remove what an earlier run of this phase left, and record that it is gone."""
+        for path in self.stale(phase):
+            # The check empties its own sources directory, and a path read from checks.json must not delete a tree.
+            if not path.is_dir():
+                path.unlink(missing_ok=True)
+        self.save_progress(cleanup=[name for name in self.progress().get("cleanup") or [] if name != phase])
+
     def progress(self) -> dict[str, Any]:
         """The recorded state of this directory."""
         path = self.dir / "progress.json"
@@ -1393,13 +1402,15 @@ class Flow:
         # Partial work is kept only when no phase from here on was ever recorded as complete.
         resume = not recorded.intersection(pending)
         first = self.PHASES.index(pending[0])
+        # Recorded, so that a run stopped between two phases still clears the later ones when it resumes.
+        cleanup = {*(self.progress().get("cleanup") or []), *pending[1 if resume else 0:]}
         self.save_progress(
-            completed=[name for name in self.completed() if self.PHASES.index(name) < first]
+            completed=[name for name in self.completed() if self.PHASES.index(name) < first],
+            cleanup=[name for name in pending if name in cleanup],
         )
-        for position, phase in enumerate(pending):
-            if position or not resume:
-                for path in self.stale(phase):
-                    path.unlink(missing_ok=True)
+        for phase in pending:
+            if phase in cleanup:
+                self.clear(phase)
             getattr(self, phase)()
             self.mark(phase)
             self.commit(self.LABELS[phase])
@@ -1944,15 +1955,16 @@ class Ask(Flow):
         data: dict[str, Any], folder: Path, ids: list[str], benchmarks: list[str] | None = None,
         interactive: bool = False,
     ) -> dict[str, Any]:  # fmt: skip
-        """Write a position and its claims once they agree with each other."""
+        """Check a position and its claims, then write them. Nothing is written if the reply is refused."""
         position = _texts(data, ("position",), folder.name)["position"]
         probabilities = validate_probabilities(data, ids, folder.name)
-        folder.mkdir(exist_ok=True)
-        write_json(folder / "claims.json", {"claims": data.get("claims")})
-        (folder / "position.md").write_text(position + "\n", encoding="utf-8")
         fields = [data.get(field) for field in ("settings", "interactions", "base_rates", "resolved")]
-        validate_draft(folder, "position.md", field_citations(fields))
-        claims = cc.load_claims(folder / "claims.json")
+        with tempfile.TemporaryDirectory(prefix="advice-position-") as temporary:
+            draft = Path(temporary)
+            write_json(draft / "claims.json", {"claims": data.get("claims")})
+            (draft / "position.md").write_text(position + "\n", encoding="utf-8")
+            validate_draft(draft, "position.md", field_citations(fields))
+            claims = cc.load_claims(draft / "claims.json")
         if not any(claim["load_bearing"] for claim in claims):
             raise AdviseError(f"{folder.name} marks no claim load-bearing, so nothing in it can be tested")
         by_id = {claim["id"]: claim for claim in claims}
@@ -1960,6 +1972,11 @@ class Ask(Flow):
         resolved = validate_resolved(data, ids, by_id, folder.name)
         settings = validate_settings(data, benchmarks or [], by_id, folder.name)
         interactions = validate_interactions(data, by_id, folder.name, interactive)
+        folder.mkdir(exist_ok=True)
+        # The caller writes initial.json last, so a stop before that leaves the member unanswered.
+        (folder / "initial.json").unlink(missing_ok=True)
+        write_json(folder / "claims.json", {"claims": claims})
+        (folder / "position.md").write_text(position + "\n", encoding="utf-8")
         return {
             "probabilities": probabilities, "base_rates": rates, "resolved": resolved, "settings": settings,
             "interactions": interactions,
@@ -2048,10 +2065,7 @@ class Ask(Flow):
         if pending and self.PHASES.index(pending[0]) < first:
             raise AdviseError(f"{self.name} stopped at its {pending[0]} phase: finish it with 'advise.py ask'")
         self.recall_context()
-        self.save_progress(completed=list(self.PHASES[:first]))
-        for phase in self.PHASES[first:]:
-            for path in self.stale(phase):
-                path.unlink(missing_ok=True)
+        self.save_progress(completed=list(self.PHASES[:first]), cleanup=list(self.PHASES[first:]))
         self.all()
 
     def _positions(self) -> tuple[dict[str, Any], dict[str, set[str]], dict[str, set[str]]]:

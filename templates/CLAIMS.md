@@ -38,7 +38,7 @@ structure.
 | `source.quote` | At least 20 consecutive characters, copied verbatim. No ellipsis: the checker searches for the exact text. |
 | `check` | Optional. A command that settles the claim. |
 | `check.argv` | The program and its arguments as a list. No shell runs it, so pipes and redirection do not work. |
-| `check.expect` | Text the output must contain. The command must also exit 0. |
+| `check.expect` | Required. Text the output must contain. The command must also exit 0. Use `""` only when the exit status alone settles the claim. |
 
 A claim with neither `source` nor `check` must be `Unsourced`. Prefer `check` whenever a command can
 settle the claim, and above all for a load-bearing claim marked `Likely` or `Guessing`: that is the

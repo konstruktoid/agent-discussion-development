@@ -54,8 +54,10 @@ A stopped run continues when repeated. A phase counts as complete only after the
 validated its output and recorded it in `progress.json`, so a file left by a failed session is not
 taken as done. To redo a phase, delete one of its outputs: that phase reruns, and every later phase
 reruns from scratch, because it depended on the old output. Before rerunning, the later phases are
-removed from `progress.json`, so a redo that fails does not look complete. A fresh clone lacks the
-saved sources, which are not committed, so the evidence check runs again there. `run` checks the evidence twice and asks
+removed from `progress.json`, so a redo that fails does not look complete, and recorded there under
+`cleanup` until their old files are deleted, so a redo that is stopped halfway does not reuse them. A
+fresh clone lacks the `sources` directory, which is not committed, so the evidence check runs again
+there, also when no source was saved. `run` checks the evidence twice and asks
 about each command both times, because the claims can change in between.
 
 ## Permissions
@@ -155,7 +157,8 @@ Requests to one host are spaced at least 2 seconds apart. A `429` or `503` is re
 times, after the server's `Retry-After` or a doubling wait from 5 seconds, capped at 60.
 
 A command is `passed` when it exits 0 and its output contains `expect`, and otherwise `failed`. It is
-`not-run` when it needed approval and you did not give it.
+`not-run` when it needed approval and you did not give it. A claim whose `check` has no `expect` is
+refused; `""` means that the exit status alone decides.
 
 `check` is worth repeating before acting on old advice. arXiv:2603.12123 reported a significant
 advantage in its first version, and its second version, dated 2026-10-01, withdrew it. An unversioned

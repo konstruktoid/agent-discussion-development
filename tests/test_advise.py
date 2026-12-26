@@ -170,7 +170,7 @@ class TopicTest(unittest.TestCase):
 
     def test_command_with_missing_program_is_refused(self):
         claim = {"id": "C1", "text": "x", "confidence": "Certain", "load_bearing": True,
-                 "check": {"argv": ["rg", "x"]}}  # fmt: skip
+                 "check": {"argv": ["rg", "x"], "expect": ""}}  # fmt: skip
         advise.write_json(self.topic / "claims.json", {"claims": [claim]})
         with mock.patch.object(advise.cc.shutil, "which", return_value=None), \
                 mock.patch.object(advise.cc, "sandbox_available", return_value=True):  # fmt: skip
@@ -324,6 +324,51 @@ class ProgressTest(TopicTest):
         with self.assertRaises(advise.AdviseError):
             flow.all()
         self.assertEqual(seen, [[]])
+
+    def test_a_redo_stopped_between_phases_still_clears_the_old_later_outputs(self):
+        self.respond("accept")
+        flow = self.run_for()
+        for phase in flow.PHASES:
+            flow.mark(phase)
+        (self.topic / "review-a.json").unlink()
+        flow.review = lambda: [self.review(slot, []) for slot in "ab"]
+        with mock.patch.object(flow, "commit", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            flow.all()
+        self.assertEqual(flow.completed(), ["draft", "check", "review"])
+        self.assertTrue((self.topic / "response.json").is_file())
+        seen = []
+
+        def revise():
+            seen.append((self.topic / "response.json").is_file())
+            self.respond("accept")
+            raise advise.AdviseError("stop")
+
+        # The second attempt keeps what the first one wrote: only files from before the redo are cleared.
+        for _ in range(2):
+            later = self.run_for()
+            later.revise = revise
+            with self.assertRaises(advise.AdviseError):
+                later.all()
+        self.assertEqual(seen, [False, True])
+
+    def test_clearing_a_phase_never_deletes_a_directory(self):
+        checks = {"results": {"C1": {"saved_as": "."}, "C2": {"saved_as": "sources/a.txt"}}}
+        advise.write_json(self.topic / "checks.json", checks)
+        (self.topic / "sources" / "a.txt").write_text("text")
+        self.run_for().clear("check")
+        self.assertTrue((self.topic / "draft.md").is_file())
+        self.assertFalse((self.topic / "checks.json").exists())
+        self.assertFalse((self.topic / "sources" / "a.txt").exists())
+
+    def test_a_missing_sources_directory_reruns_the_check(self):
+        self.respond("accept")
+        (self.topic / "ADVICE.md").write_text("x")
+        flow = self.run_for()
+        for phase in flow.PHASES:
+            flow.mark(phase)
+        self.assertEqual(flow.pending(), [])
+        (self.topic / "sources").rmdir()
+        self.assertEqual(flow.pending()[0], "check")
 
     def test_a_missing_saved_source_reruns_the_check(self):
         self.respond("accept")
@@ -619,6 +664,23 @@ class PositionTest(unittest.TestCase):
                 advise.Ask._accept_position(data, folder, []),
                 {"probabilities": {}, "base_rates": {}, "resolved": {}, "settings": [], "interactions": []},
             )
+
+    def test_a_refused_position_writes_nothing_and_an_accepted_one_replaces_the_old(self):
+        claim = {"id": "C1", "text": "x", "confidence": "Unsourced", "load_bearing": True}
+        data = {"position": "New [C1].", "claims": [claim], "probabilities": {}}
+        old = {"position.md": "old", "claims.json": "old", "initial.json": "old"}
+        with tempfile.TemporaryDirectory() as temporary:
+            folder = Path(temporary) / "p1"
+            folder.mkdir()
+            for name, text in old.items():
+                (folder / name).write_text(text)
+            with mock.patch.object(advise, "validate_base_rates", side_effect=advise.AdviseError("bad rate")), \
+                    self.assertRaisesRegex(advise.AdviseError, "bad rate"):  # fmt: skip
+                advise.Ask._accept_position(data, folder, [])
+            self.assertEqual({path.name: path.read_text() for path in folder.iterdir()}, old)
+            advise.Ask._accept_position(data, folder, [])
+            self.assertEqual((folder / "position.md").read_text(), "New [C1].\n")
+            self.assertFalse((folder / "initial.json").exists())
 
     def test_a_load_bearing_claim_may_be_cited_in_a_field_instead_of_the_position(self):
         claims = [

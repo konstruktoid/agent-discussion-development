@@ -366,38 +366,80 @@ class ProgressTest(TopicTest):
                 later.all()
         self.assertEqual(seen, [False, True])
 
-    def test_clearing_a_phase_never_deletes_a_directory(self):
-        checks = {"results": {"C1": {"saved_as": "."}, "C2": {"saved_as": "sources/a.txt"}}}
-        advise.write_json(self.topic / "checks.json", checks)
-        (self.topic / "sources" / "a.txt").write_text("text")
-        self.run_for().clear("check")
-        self.assertTrue((self.topic / "draft.md").is_file())
-        self.assertFalse((self.topic / "checks.json").exists())
-        self.assertFalse((self.topic / "sources" / "a.txt").exists())
-
-    def test_a_missing_sources_directory_reruns_the_check(self):
+    def finished_clone(self, claim, result):
+        """A finished run whose sources directory is missing, and the later phases that run again."""
         self.respond("accept")
         (self.topic / "ADVICE.md").write_text("x")
+        advise.write_json(self.topic / "claims.json", {"claims": [claim]})
+        digest = advise.cc.digest(self.topic / "claims.json")
+        advise.write_json(self.topic / "checks.json", {"claims_sha256": digest, "results": {"C1": result}})
         flow = self.run_for()
         for phase in flow.PHASES:
             flow.mark(phase)
-        self.assertEqual(flow.pending(), [])
+        flow.save_progress(context=None)
         (self.topic / "sources").rmdir()
-        self.assertEqual(flow.pending()[0], "check")
-
-    def test_a_missing_saved_source_reruns_the_check(self):
-        self.respond("accept")
-        (self.topic / "ADVICE.md").write_text("x")
-        checks = json.loads((self.topic / "checks.json").read_text())
-        checks["results"]["C1"]["saved_as"] = "sources/ab12.txt"
-        advise.write_json(self.topic / "checks.json", checks)
-        (self.topic / "sources" / "ab12.txt").write_text("text")
-        flow = self.run_for()
+        calls = []
         for phase in flow.PHASES:
-            flow.mark(phase)
-        self.assertEqual(flow.pending(), [])
-        (self.topic / "sources" / "ab12.txt").unlink()
-        self.assertEqual(flow.pending()[0], "check")
+            setattr(flow, phase, lambda phase=phase: calls.append(phase))
+        return flow, calls
+
+    def files(self):
+        return {str(path): path.read_bytes() for path in self.topic.rglob("*") if path.is_file()}
+
+    def test_a_clone_reruns_only_the_check_unless_a_command_result_differs(self):
+        claim = {"id": "C1", "text": "x", "confidence": "Likely", "load_bearing": True,
+                 "check": {"argv": ["true"], "expect": ""}}  # fmt: skip
+        passed = {"status": "passed", "approval": "person", "exit_code": 0}
+        flow, calls = self.finished_clone(claim, {"evidence": "unsourced", "command": passed})
+        before = self.files()
+        with mock.patch.object(advise.cc, "run_check") as run, mock.patch("builtins.print"):
+            for stop in (KeyboardInterrupt, {"status": "not-run"}, {"status": "failed", "output": "timed out"}):
+                run.side_effect = [dict(stop) if isinstance(stop, dict) else stop]
+                with self.subTest(stop=stop), self.assertRaises((KeyboardInterrupt, advise.AdviseError)):
+                    flow.all()
+                self.assertEqual(self.files(), before)
+                self.assertFalse((self.topic / "sources").exists())
+            run.side_effect = [passed | {"approval": "sandbox"}]
+            flow.all()
+            self.assertEqual((calls, self.files()), ([], before))
+            # The restored directory is enough: the next run does not check again.
+            flow.all()
+            (self.topic / "sources").rmdir()
+            run.side_effect = [passed | {"status": "failed", "exit_code": 1}]
+            flow.all()
+        self.assertEqual(calls, ["rebut", "finish"])
+        checks = json.loads((self.topic / "checks.json").read_text())
+        self.assertEqual(checks["results"]["C1"]["command"]["status"], "failed")
+        self.assertEqual(
+            json.loads((self.topic / "problems.json").read_text())["problems"], ["C1 (load-bearing): command failed"]
+        )
+
+    def test_a_clone_fetches_a_missing_saved_source_and_keeps_the_later_phases(self):
+        source = {"type": "url", "location": "https://example.com", "date": "undated", "quote": "q" * 20}
+        claim = {"id": "C1", "text": "x", "confidence": "Likely", "load_bearing": True, "source": source}
+        with mock.patch.object(advise.cc, "fetch_url", return_value="q" * 20) as fetch, mock.patch("builtins.print"):
+            advise.write_json(self.topic / "claims.json", {"claims": [claim]})
+            result = advise.cc.check_claims(self.topic, None, None)["results"]["C1"]
+            saved = self.topic / result["saved_as"]
+            saved.unlink()
+            flow, calls = self.finished_clone(claim, result)
+            before = self.files()
+            fetch.side_effect = advise.cc.SourceError("offline")
+            with self.assertRaisesRegex(advise.AdviseError, "t: C1 .source unreadable.*Nothing was changed"):
+                flow.all()
+            self.assertEqual(self.files(), before)
+            fetch.side_effect = None
+            flow.all()
+        self.assertEqual(calls, [])
+        self.assertEqual(saved.read_text(), "q" * 20)
+
+    def test_a_clone_stopped_before_the_recheck_leaves_the_check_to_it(self):
+        claim = {"id": "C1", "text": "x", "confidence": "Unsourced", "load_bearing": True}
+        flow, calls = self.finished_clone(claim, {"evidence": "unsourced", "command": {"status": "none"}})
+        flow.mark("revise")
+        with mock.patch.object(advise.cc, "check_claims", side_effect=AssertionError):
+            flow.all()
+        self.assertEqual(calls, ["recheck", "rebut", "finish"])
 
     def test_a_recheck_uses_the_recorded_context_or_stops(self):
         context = self.root / "context"
@@ -1980,6 +2022,40 @@ class AskFlowTest(unittest.TestCase):
             self.assertEqual(ask.pending(), [])
         self.assertEqual([(item["phase"], item["member"]) for item in self.sessions[before:]], [("summary", "p2")])
         self.assertIn("Rain is likely.", result.read_text())
+
+    def test_a_clone_asks_again_only_when_the_evidence_differs(self):
+        parser = advise.build_parser()
+        panel = [item for spec in self.PANEL for item in ("--with", spec)]
+        args = parser.parse_args(["ask", "Will it rain?", *panel, "--no-commit"])
+        folder = self.advice / "will-it-rain"
+        with (
+            mock.patch.object(advise, "ADVICE_DIR", self.advice),
+            mock.patch.object(advise, "run_agent", self.reply),
+            mock.patch.object(advise, "cost_summary", return_value="Cost: 0"),
+            mock.patch.object(advise.cc, "fetch_url", return_value="Rain fell on 3 of 10 comparable days.") as fetch,
+            mock.patch("sys.stdin") as stdin,
+            mock.patch("builtins.input", return_value="a"),
+            mock.patch("builtins.print"),
+        ):
+            stdin.isatty.return_value = True
+            advise.start_ask(args).all()
+            self.sessions.clear()
+            fetch.reset_mock()
+            advise.shutil.rmtree(folder / "p2" / "sources")
+            advise.start_ask(args).all()
+            self.assertEqual((self.sessions, fetch.call_count), ([], 1))
+            self.assertTrue((folder / "p2" / "sources").is_dir())
+            checks = json.loads((folder / "p2" / "checks.json").read_text())
+            checks["results"]["C2"]["evidence"] = "quote-missing"
+            advise.write_json(folder / "p2" / "checks.json", checks)
+            advise.shutil.rmtree(folder / "p2" / "sources")
+            again = parser.parse_args(["summarize", "will-it-rain", "--no-commit"])
+            with self.assertRaisesRegex(advise.AdviseError, "stopped at its disprove phase"):
+                advise.load_ask(again.topic, again).resummarize()
+            self.assertEqual(self.sessions, [])
+            advise.start_ask(args).all()
+        phases = {item["phase"] for item in self.sessions}
+        self.assertEqual(phases, {"disprove", "reply", "summary"})
 
     def test_every_phase(self):
         parser = advise.build_parser()

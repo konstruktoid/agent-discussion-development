@@ -2316,6 +2316,9 @@ class ThirdRunTest(unittest.TestCase):
             (book, r"curl https://example.com/O\'Reilly/b"), (book, r"curl 'https://example.com/O'\''Reilly/b'"),
             (book, """curl 'https://example.com/O'"'"'Reilly/b'"""),
             (quoted, f"'https://example.org/b'{quoted}"),
+            (book, "https://example.com/O'%52eilly/b"), ("https://example.com/O'%52eilly", f"{book}/b"),
+            ("https://example.com/v?next='https://example.org/a", "https://example.com/v?next='https://example.org/a"),
+            ("https://example.com/v?next='HTTPS://example.org/a", "https://example.com/v?next='HTTPS://example.org/a"),
         ):  # fmt: skip
             for text in (url, json.dumps({"check": url})):
                 with self.subTest(prefix=prefix, text=text), self.assertRaises(advise.AdviseError):

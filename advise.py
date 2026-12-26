@@ -999,7 +999,7 @@ def validate_final(
 
 
 # An apostrophe inside a word is part of an address, as in O'Reilly; any other one closes a quotation.
-WEB_ADDRESS = re.compile(r"https?://(?:[^\s\"'<>)\]]|'(?=\w)(?!https?://))+", re.IGNORECASE)
+WEB_ADDRESS = re.compile(r"https?://(?:[^\s\"'<>)\]]|'(?=[\w%])(?!https?://))+", re.IGNORECASE)
 # Text after an excluded address that makes it another address: r-docs, r2, C++ and C_(x), but not r. or r` or r**.
 CONTINUES = re.compile(r"[-._~]*(?:[^\W_]|[+#]|&(?!#?\w+;))|_\(\w|,_[^\W_]")
 TRACKING = re.compile(r"(?:utm_\w+|gclid|fbclid|msclkid)(?:=|$)")
@@ -1022,7 +1022,8 @@ def _url_parts(url: str) -> tuple[str, str, list[str]]:
 
     Both an excluded and a cited address end at the first character that WEB_ADDRESS stops at.
     """
-    bare = re.split(r"[#\\\"<>)\]]|'(?!\w)", re.sub(r"^https?://", "", url.strip(), flags=re.IGNORECASE), maxsplit=1)[0]
+    bare = re.sub(r"^https?://", "", url.strip(), flags=re.IGNORECASE)
+    bare = re.split(r"[#\\\"<>)\]]|'(?![\w%])|'(?=https?://)", bare, maxsplit=1, flags=re.IGNORECASE)[0]
     address, _, query = bare.partition("?")
     authority, _, path = address.partition("/")
     host = re.match(r"[\w.-]*", urllib.parse.unquote(authority).rpartition("@")[2]).group().casefold().rstrip("._-")

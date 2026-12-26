@@ -1050,8 +1050,11 @@ def under_url(url: str, prefix: str) -> bool:
 
 def refuse_excluded(text: str, excluded: list[str], label: str) -> None:
     """Refuse a reply that cites a URL the person excluded, so a test question cannot lean on its own answer."""
-    # In a shell command an apostrophe is written \' or '\'', with each backslash doubled when the reply is JSON.
-    for url in WEB_ADDRESS.findall(re.sub(r"'\\+''|\\+'", "'", text)):
+    # JSON writes a line break or a tab as a backslash and a letter, which would join two addresses into one.
+    text = re.sub(r"\\[nrt]", " ", text)
+    # In a shell command an apostrophe is written \', '\'' or '"'"', with more backslashes when the reply is JSON.
+    text = re.sub(r"""'\\+''|'\\*"'\\*"'|\\+'""", "'", text)
+    for url in WEB_ADDRESS.findall(text):
         for prefix in excluded:
             if under_url(url, prefix):
                 raise AdviseError(f"{label} cites {url}, which is under the excluded {prefix}: do not use it")

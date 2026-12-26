@@ -2314,6 +2314,7 @@ class ThirdRunTest(unittest.TestCase):
             (quoted, f"'{quoted}'"), (quoted, f"['https://example.com/b','{quoted}']"), (quoted, f"{quoted}'s table"),
             ("https://example.com/v?q=O'Reilly", "https://example.com/v?q=O'Reilly&p=2"),
             (book, r"curl https://example.com/O\'Reilly/b"), (book, r"curl 'https://example.com/O'\''Reilly/b'"),
+            (book, """curl 'https://example.com/O'"'"'Reilly/b'"""),
             (quoted, f"'https://example.org/b'{quoted}"),
         ):  # fmt: skip
             for text in (url, json.dumps({"check": url})):
@@ -2325,6 +2326,15 @@ class ThirdRunTest(unittest.TestCase):
         ):
             with self.subTest(prefix=prefix, url=url):
                 advise.refuse_excluded(url, [prefix], "p2")
+
+    def test_an_excluded_address_on_its_own_line_is_refused(self):
+        excluded = "https://example.com/a"
+        for between in ("\n", "\r\n", "\t", " \\\n"):
+            text = f"https://example.org/b{between}{excluded}"
+            for reply in (text, json.dumps({"check": text})):
+                with self.subTest(reply=reply), self.assertRaises(advise.AdviseError):
+                    advise.refuse_excluded(reply, [excluded], "p2")
+        advise.refuse_excluded(json.dumps({"check": "https://example.org/b\nhttps://example.com/c"}), [excluded], "p2")
 
     def test_an_exclusion_names_one_host(self):
         self.assertEqual(

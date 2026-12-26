@@ -325,6 +325,21 @@ class ProgressTest(TopicTest):
             flow.all()
         self.assertEqual(seen, [[]])
 
+    def test_a_write_that_is_stopped_keeps_the_last_record(self):
+        flow = self.run_for()
+        flow.mark("draft")
+        before = sorted(path.name for path in self.topic.iterdir())
+        write = Path.write_text
+
+        def stopped(path, text, **options):
+            write(path, text[:10], **options)
+            raise KeyboardInterrupt
+
+        with mock.patch.object(Path, "write_text", stopped), self.assertRaises(KeyboardInterrupt):
+            flow.mark("check")
+        self.assertEqual(flow.completed(), ["draft"])
+        self.assertEqual(sorted(path.name for path in self.topic.iterdir()), before)
+
     def test_a_redo_stopped_between_phases_still_clears_the_old_later_outputs(self):
         self.respond("accept")
         flow = self.run_for()

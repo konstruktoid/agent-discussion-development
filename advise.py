@@ -1161,6 +1161,13 @@ def _undecided(old: dict[str, Any], new: dict[str, Any]) -> list[str]:
 
 def publish_evidence(copy: Path, folder: Path, changed: bool) -> None:
     """Move a finished check into its folder, so that a run stopped at any point here checks again."""
+    # The old pages go first and in one step, because a missing sources directory is what starts this check.
+    sources, discarded, partial = folder / "sources", folder / ".sources.old", folder / ".sources.partial"
+    for leftover in (discarded, partial):
+        shutil.rmtree(leftover, ignore_errors=True)
+    if sources.is_dir():
+        sources.replace(discarded)
+        shutil.rmtree(discarded, ignore_errors=True)
     if (folder / "problems.json").is_file():
         found = cc.problems(cc.load_claims(copy / "claims.json"), read_json(copy / "checks.json"))
         write_json(folder / "problems.json", {"problems": found})
@@ -1170,13 +1177,9 @@ def publish_evidence(copy: Path, folder: Path, changed: bool) -> None:
         (folder / cc.COMMAND_OUTPUT).unlink(missing_ok=True)
     if changed:
         write_json(folder / "checks.json", read_json(copy / "checks.json"))
-    # Last and in one step, because a missing sources directory is what starts this check.
-    partial = folder / ".sources.partial"
-    shutil.rmtree(partial, ignore_errors=True)
     try:
         shutil.copytree(copy / "sources", partial)
-        shutil.rmtree(folder / "sources", ignore_errors=True)
-        partial.replace(folder / "sources")
+        partial.replace(sources)
     finally:
         shutil.rmtree(partial, ignore_errors=True)
 
@@ -1434,18 +1437,12 @@ class Flow:
             print("check: this run had no context, so commands run in a scratch directory")
 
     def restore_evidence(self) -> None:
-        """Check again where this copy lacks the sources, and redo later phases only if the results differ."""
+        """Check again where this copy lacks the sources, and redo finished phases only if the results differ."""
         pending = self.pending()
         kept = self.PHASES[: len(self.PHASES) - len(pending)]
         checked = [phase for phase in kept if phase in ("check", "recheck")]
-        # A recheck that is due replaces the results anyway.
-        if not checked or pending[:1] == ["recheck"]:
-            return
-        # A stopped revision can leave claims that nobody accepted, and the recheck after it checks the final ones.
-        if pending[:1] == ["revise"] and any(
-            read_json(path.with_name("checks.json")).get("claims_sha256") != cc.digest(path)
-            for path in self.claim_files()
-        ):
+        # A stopped revision can leave a draft and claims that nobody accepted, and the recheck covers the final ones.
+        if not checked or pending[:1] in (["revise"], ["recheck"]):
             return
         folders = [
             path.parent for path in self.claim_files()
@@ -1476,9 +1473,9 @@ class Flow:
             if changed:
                 index = self.PHASES.index(checked[-1]) + 1
                 self.save_progress(completed=list(self.PHASES[:index]), cleanup=list(self.PHASES[index:]))
-            elif pending[:1] == ["review"]:
-                # Both reviewers must read the same pages, and these may differ from what a finished review read.
-                self.save_progress(cleanup=[*{*(self.progress().get("cleanup") or []), "review"}])
+            elif pending:
+                # Every session of a phase must read the same pages, so a half-finished phase starts over.
+                self.save_progress(cleanup=[*{*(self.progress().get("cleanup") or []), pending[0]}])
             for folder, copy in fresh.items():
                 publish_evidence(copy, folder, folder in changed)
         print("check: the results " + ("differ, so the later phases run again" if changed else "are the same"))

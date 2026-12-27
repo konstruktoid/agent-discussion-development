@@ -57,11 +57,11 @@ reruns from scratch, because it depended on the old output. Before rerunning, th
 removed from `progress.json`, so a redo that fails does not look complete, and recorded there under
 `cleanup` until their old files are deleted, so a redo that is stopped halfway does not reuse them. A
 fresh clone lacks the `sources` directory, which is not committed, so the evidence check runs again
-there, also when no source was saved. The later phases are kept if the results are the same, and rerun
-if they differ. If a source that was read before cannot be read, or a command that ran before gives no
-exit status, the run stops and changes nothing. If only one of the two reviews was finished, both are
-redone, so that both reviewers read the same pages. A revision that was stopped after it changed
-`claims.json` resumes without this check, because the recheck after it covers the accepted claims. `run` checks the evidence twice and asks
+there, also when no source was saved. Finished phases are kept if the results are the same, and rerun if
+they differ. A phase that was only half finished starts over, so that every reviewer or panel member
+reads the same pages. If a source that was read before cannot be read, or a command that ran before
+gives no exit status, the run stops and changes nothing. A stopped revision resumes without this
+check, because the recheck after it covers the accepted claims. `run` checks the evidence twice and asks
 about each command both times, because the claims can change in between.
 
 ## Permissions

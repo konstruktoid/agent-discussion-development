@@ -507,6 +507,31 @@ class ProgressTest(TopicTest):
                 self.assertEqual([path.name for path in self.topic.glob(".*")], [])
         self.assertGreater(steps[1], 5)
 
+    def test_a_restore_stopped_halfway_never_pairs_new_results_with_old_pages(self):
+        source = {"type": "url", "location": "https://example.com", "date": "undated", "quote": "q" * 20}
+        claim = {"id": "C1", "text": "x", "confidence": "Likely", "load_bearing": True, "source": source}
+        other = claim | {"id": "C2", "source": source | {"location": "https://example.org"}}
+        advise.write_json(self.topic / "claims.json", {"claims": [claim, other]})
+        with mock.patch.object(advise.cc, "fetch_url", return_value="q" * 20 + " old"):
+            results = advise.cc.check_claims(self.topic, None, None)["results"]
+        flow = self.run_for()
+        for phase in flow.PHASES:
+            flow.mark(phase)
+            setattr(flow, phase, lambda: None)
+        flow.save_progress(context=None)
+        self.respond("accept")
+        (self.topic / "ADVICE.md").write_text("x")
+        # The missing page belongs to a claim that is gone, so the files that are left satisfy the new results.
+        (self.topic / results["C2"]["saved_as"]).unlink()
+        advise.write_json(self.topic / "claims.json", {"claims": [claim]})
+        with mock.patch.object(advise.cc, "fetch_url", return_value="q" * 20 + " new"), mock.patch("builtins.print"):
+            with mock.patch.object(advise.shutil, "copytree", side_effect=KeyboardInterrupt):
+                with self.assertRaises(KeyboardInterrupt):
+                    flow.all()
+            flow.all()
+        self.assertEqual((self.topic / results["C1"]["saved_as"]).read_text(), "q" * 20 + " new")
+        self.assertEqual([path.name for path in self.topic.glob(".*")], [])
+
     def test_a_restore_removes_command_output_that_the_new_check_did_not_produce(self):
         claim = {"id": "C1", "text": "x", "confidence": "Likely", "load_bearing": True,
                  "check": {"argv": ["true"], "expect": ""}}  # fmt: skip
@@ -539,12 +564,21 @@ class ProgressTest(TopicTest):
         flow.mark("review")
         advise.write_json(self.topic / "problems.json", {"problems": ["original"]})
         added = claim | {"id": "C2", "check": {"argv": ["uncited"], "expect": ""}}
-        advise.write_json(self.topic / "claims.json", {"claims": [claim, added]})
         seen = []
-        flow.revise = lambda: seen.append(json.loads((self.topic / "problems.json").read_text())["problems"])
+
+        def revise():
+            seen.append(json.loads((self.topic / "problems.json").read_text())["problems"])
+            raise advise.AdviseError("stop")
+
+        flow.revise = revise
+        # The revision may have changed only the draft, which no digest in checks.json covers.
+        (self.topic / "draft.md").write_text("half-edited [C1]")
         with mock.patch.object(advise.cc, "check_claims", side_effect=AssertionError):
-            flow.all()
-        self.assertEqual((seen, calls), ([["original"]], ["recheck", "rebut", "finish"]))
+            for claims in ([claim], [claim, added]):
+                advise.write_json(self.topic / "claims.json", {"claims": claims})
+                with self.subTest(claims=len(claims)), self.assertRaisesRegex(advise.AdviseError, "stop"):
+                    flow.all()
+        self.assertEqual((seen, calls), ([["original"], ["original"]], []))
 
     def test_a_clone_stopped_before_the_recheck_leaves_the_check_to_it(self):
         claim = {"id": "C1", "text": "x", "confidence": "Unsourced", "load_bearing": True}
@@ -1066,6 +1100,36 @@ class ResumeTest(unittest.TestCase):
             advise.write_json(Path(temporary) / "p3" / "claims.json", {"claims": [claim | {"text": "y"}]})
             with self.assertRaisesRegex(advise.AdviseError, "p3/claims.json changed"):
                 ask._positions()
+
+
+    def test_restored_evidence_restarts_only_the_unfinished_phase(self):
+        for phase, output in (("disprove", "disproof.json"), ("reply", "final.json")):
+            with self.subTest(phase=phase), tempfile.TemporaryDirectory() as temporary:
+                ask, root = make_ask(temporary), Path(temporary)
+                advise.write_json(root / "frame.json", FRAME)
+                claim = {"id": "C1", "text": "x", "confidence": "Unsourced", "load_bearing": True}
+                for member in ask.panel:
+                    (root / member.name).mkdir()
+                    advise.write_json(root / member.name / "claims.json", {"claims": [claim]})
+                    for name in ("position.md", "initial.json", "disproof.json"):
+                        (root / member.name / name).write_text("{}")
+                    advise.cc.check_claims(root / member.name, None, None)
+                (root / "p1" / output).write_text("{}")
+                (root / "p2" / "sources").rmdir()
+                done = list(ask.PHASES[: ask.PHASES.index(phase)])
+                ask.save_progress(completed=done, context=None)
+                seen = []
+
+                def stop(seen=seen, root=root):
+                    seen.append(sorted(str(path.relative_to(root)) for path in root.glob("p*/*.json")))
+                    raise advise.AdviseError("stop")
+
+                setattr(ask, phase, stop)
+                with mock.patch("builtins.print"), self.assertRaisesRegex(advise.AdviseError, "stop"):
+                    ask.all()
+                self.assertFalse([name for name in seen[0] if name.endswith(output)])
+                self.assertEqual(ask.completed(), done)
+                self.assertEqual("p1/disproof.json" in seen[0], phase == "reply")
 
 
 class SummaryTest(unittest.TestCase):

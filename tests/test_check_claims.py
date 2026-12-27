@@ -81,9 +81,15 @@ class ValidationTest(unittest.TestCase):
             claim(source=None),
             claim(check={"argv": "rm -rf /"}),
             claim(check={"argv": []}),
+            claim(check={"argv": ["true"], "expect": None}),
         ):
             with self.subTest(bad=bad), self.assertRaises(cc.ClaimError):
                 self.load(bad)
+
+    def test_a_check_must_say_what_it_expects(self):
+        with self.assertRaisesRegex(cc.ClaimError, "C1 check needs expect"):
+            self.load(claim(check={"argv": ["true"]}))
+        self.assertEqual(len(self.load(claim(check={"argv": ["true"], "expect": ""}))), 1)
 
     def test_duplicate_id(self):
         with self.assertRaises(cc.ClaimError):
@@ -235,6 +241,22 @@ class SourceTest(unittest.TestCase):
                 cc.fetch_url("https://example.com/")
             sleep.assert_not_called()
 
+    def test_a_charset_that_cannot_decode_the_page_falls_back_to_utf_8(self):
+        page = mock.MagicMock()
+        response = page.__enter__.return_value
+        response.read.return_value = "the text \u2014 here".encode() + b" \xff"
+        response.headers.get_content_type.return_value = "text/plain"
+        with (
+            mock.patch("urllib.request.build_opener") as build,
+            mock.patch.object(cc, "pace"),
+            self.resolve("93.184.216.34"),
+        ):
+            build.return_value.open.return_value = page
+            for charset in ("idna", "undefined", "hex", "no-such-charset"):
+                response.headers.get_content_charset.return_value = charset
+                with self.subTest(charset=charset):
+                    self.assertEqual(cc.fetch_url("https://example.com/"), "the text \u2014 here \ufffd")
+
     def test_requests_to_one_host_are_spaced_and_other_hosts_are_not_held_up(self):
         clock = [100.0]
         with (
@@ -307,7 +329,7 @@ class CheckTest(unittest.TestCase):
 
     def test_command_needs_approval(self):
         marker = self.context / "ran"
-        item = claim(check={"argv": ["touch", str(marker)]})
+        item = claim(check={"argv": ["touch", str(marker)], "expect": ""})
         self.assertEqual(
             self.check(item)["results"]["C1"]["command"]["status"], "not-run"
         )
@@ -343,7 +365,7 @@ class CheckTest(unittest.TestCase):
 
     def test_digest_is_of_the_validated_bytes(self):
         claims_file = self.topic / "claims.json"
-        claims_file.write_text(json.dumps({"claims": [claim(check={"argv": ["true"]})]}))
+        claims_file.write_text(json.dumps({"claims": [claim(check={"argv": ["true"], "expect": ""})]}))
         validated = claims_file.read_bytes()
 
         def edit_during_prompt(*_):
@@ -360,7 +382,7 @@ class CheckTest(unittest.TestCase):
 
     def test_problems_are_listed(self):
         source = claim()["source"] | {"quote": "words that are nowhere in it"}
-        item = claim(source=source, check={"argv": ["false"]})
+        item = claim(source=source, check={"argv": ["false"], "expect": ""})
         self.assertEqual(
             cc.problems([item], self.check(item)),
             [
@@ -416,7 +438,7 @@ class SandboxTest(unittest.TestCase):
             (context / "f.txt").write_text("hello")
 
             def run(*argv, **extra):
-                return cc.run_check("C1", {"argv": list(argv), **extra}, context, None, True)
+                return cc.run_check("C1", {"argv": list(argv), "expect": "", **extra}, context, None, True)
 
             self.assertEqual(run("cat", "f.txt", expect="hello")["status"], "passed")
             self.assertEqual(run("touch", "f.txt")["status"], "failed")

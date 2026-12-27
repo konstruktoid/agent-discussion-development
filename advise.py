@@ -1085,10 +1085,13 @@ def read_json(path: Path) -> Any:
 
 
 def write_json(path: Path, data: Any) -> None:
-    """Write a JSON file."""
-    path.write_text(
-        json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
-    )
+    """Write a JSON file in one step, so a stopped write leaves the previous file whole."""
+    partial = path.with_name(f".{path.name}.partial")
+    try:
+        partial.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        partial.replace(path)
+    finally:
+        partial.unlink(missing_ok=True)
 
 
 def commit(root: Path, path: Path, message: str) -> None:
@@ -1120,16 +1123,65 @@ def commit_title(label: str, name: str) -> str:
 
 
 def saved_sources(directory: Path) -> list[Path]:
-    """The saved source files that checks.json refers to, which git does not keep."""
+    """The sources directory and the saved files that checks.json refers to, which a fresh clone lacks."""
     path = directory / "checks.json"
     if not path.is_file():
         return []
     results = read_json(path).get("results") or {}
-    return [
+    # Every check creates the directory, so its absence shows a clone even when no source was saved.
+    return [directory / "sources"] + [
         directory / result["saved_as"]
         for result in results.values()
         if isinstance(result, dict) and isinstance(result.get("saved_as"), str)
     ]
+
+
+def _outcomes(report: dict[str, Any]) -> dict[str, Any]:
+    """What a check found, without the wording of errors and who approved each command."""
+    return {
+        name: {key: value for key, value in result.items() if key != "detail"}
+        | {"command": {key: value for key, value in result["command"].items() if key != "approval"}}
+        for name, result in report["results"].items()
+    }
+
+
+def _undecided(old: dict[str, Any], new: dict[str, Any]) -> list[str]:
+    """Claims that were settled in the old report and that the new check could not reach or run."""
+    found = []
+    for name, result in new["results"].items():
+        before = old["results"].get(name)
+        if before is None:
+            continue
+        if result["evidence"] == "source-unreadable" != before["evidence"]:
+            found.append(f"{name} (source unreadable)")
+        if "exit_code" in before["command"] and "exit_code" not in result["command"]:
+            found.append(f"{name} (command {result['command']['status']} without an exit status)")
+    return found
+
+
+def publish_evidence(copy: Path, folder: Path, changed: bool) -> None:
+    """Move a finished check into its folder, so that a run stopped at any point here checks again."""
+    # The old pages go first and in one step, because a missing sources directory is what starts this check.
+    sources, discarded, partial = folder / "sources", folder / ".sources.old", folder / ".sources.partial"
+    for leftover in (discarded, partial):
+        shutil.rmtree(leftover, ignore_errors=True)
+    if sources.is_dir():
+        sources.replace(discarded)
+        shutil.rmtree(discarded, ignore_errors=True)
+    if (folder / "problems.json").is_file():
+        found = cc.problems(cc.load_claims(copy / "claims.json"), read_json(copy / "checks.json"))
+        write_json(folder / "problems.json", {"problems": found})
+    if (copy / cc.COMMAND_OUTPUT).is_file():
+        write_json(folder / cc.COMMAND_OUTPUT, read_json(copy / cc.COMMAND_OUTPUT))
+    else:
+        (folder / cc.COMMAND_OUTPUT).unlink(missing_ok=True)
+    if changed:
+        write_json(folder / "checks.json", read_json(copy / "checks.json"))
+    try:
+        shutil.copytree(copy / "sources", partial)
+        partial.replace(sources)
+    finally:
+        shutil.rmtree(partial, ignore_errors=True)
 
 
 def make_packet(topic_dir: Path, target: Path) -> None:
@@ -1313,6 +1365,12 @@ class Flow:
         """Files to remove before a phase reruns because an earlier one did."""
         return self.outputs(phase)
 
+    def clear(self, phase: str) -> None:
+        """Remove what an earlier run of this phase left, and record that it is gone."""
+        for path in self.stale(phase):
+            path.unlink(missing_ok=True)
+        self.save_progress(cleanup=[name for name in self.progress().get("cleanup") or [] if name != phase])
+
     def progress(self) -> dict[str, Any]:
         """The recorded state of this directory."""
         path = self.dir / "progress.json"
@@ -1378,12 +1436,57 @@ class Flow:
         if scratch:
             print("check: this run had no context, so commands run in a scratch directory")
 
+    def restore_evidence(self) -> None:
+        """Check again where this copy lacks the sources, and redo finished phases only if the results differ."""
+        pending = self.pending()
+        kept = self.PHASES[: len(self.PHASES) - len(pending)]
+        checked = [phase for phase in kept if phase in ("check", "recheck")]
+        # A stopped revision can leave a draft and claims that nobody accepted, and the recheck covers the final ones.
+        if not checked or pending[:1] in (["revise"], ["recheck"]):
+            return
+        folders = [
+            path.parent for path in self.claim_files()
+            if not all(saved.exists() for saved in saved_sources(path.parent))
+        ]  # fmt: skip
+        if not folders:
+            return
+        self.recall_context()
+        print(f"check: this copy of {self.name} lacks the checked sources, so its evidence is checked again")
+        print(f"check: {command_mode_note()}")
+        with tempfile.TemporaryDirectory(prefix="advice-evidence-") as temporary:
+            # Nothing in the topic changes until every result is known, so a stopped check starts over.
+            fresh, changed, undecided = {}, [], []
+            for number, folder in enumerate(folders):
+                copy = Path(temporary) / str(number)
+                copy.mkdir()
+                shutil.copy2(folder / "claims.json", copy / "claims.json")
+                old, new = read_json(folder / "checks.json"), cc.check_claims(copy, self.context, confirm_command)
+                fresh[folder] = copy
+                undecided += [f"{folder.name}: {line}" for line in _undecided(old, new)]
+                if old.get("claims_sha256") != new["claims_sha256"] or _outcomes(old) != _outcomes(new):
+                    changed.append(folder)
+            if undecided:
+                raise AdviseError(
+                    f"the evidence could not be checked again: {', '.join(undecided)}. Nothing was changed. "
+                    f"Try again, or run 'advise.py check {self.name}' to accept these results and keep the later phases"
+                )
+            if changed:
+                index = self.PHASES.index(checked[-1]) + 1
+                self.save_progress(completed=list(self.PHASES[:index]), cleanup=list(self.PHASES[index:]))
+            elif pending:
+                # Every session of a phase must read the same pages, so a half-finished phase starts over.
+                self.save_progress(cleanup=[*{*(self.progress().get("cleanup") or []), pending[0]}])
+            for folder, copy in fresh.items():
+                publish_evidence(copy, folder, folder in changed)
+        print("check: the results " + ("differ, so the later phases run again" if changed else "are the same"))
+
     def commit(self, label: str) -> None:
         if not self.args.no_commit:
             commit(ROOT, self.dir, commit_title(label, self.name))
 
     def all(self) -> None:
         """Run every phase that has not completed."""
+        self.restore_evidence()
         pending = self.pending()
         if not pending:
             return
@@ -1393,13 +1496,15 @@ class Flow:
         # Partial work is kept only when no phase from here on was ever recorded as complete.
         resume = not recorded.intersection(pending)
         first = self.PHASES.index(pending[0])
+        # Recorded, so that a run stopped between two phases still clears the later ones when it resumes.
+        cleanup = {*(self.progress().get("cleanup") or []), *pending[1 if resume else 0:]}
         self.save_progress(
-            completed=[name for name in self.completed() if self.PHASES.index(name) < first]
+            completed=[name for name in self.completed() if self.PHASES.index(name) < first],
+            cleanup=[name for name in pending if name in cleanup],
         )
-        for position, phase in enumerate(pending):
-            if position or not resume:
-                for path in self.stale(phase):
-                    path.unlink(missing_ok=True)
+        for phase in pending:
+            if phase in cleanup:
+                self.clear(phase)
             getattr(self, phase)()
             self.mark(phase)
             self.commit(self.LABELS[phase])
@@ -1447,9 +1552,7 @@ class Run(Flow):
             names = tuple(f"rebuttal-{slot}.json" for slot in self._contested_slots())
         else:
             names = self.FILES[phase]
-        found = [self.dir / name for name in names]
-        # A fresh clone has checks.json but not the ignored sources, so the check must run again.
-        return found + saved_sources(self.dir) if phase in ("check", "recheck") else found
+        return [self.dir / name for name in names]
 
     def stale(self, phase: str) -> list[Path]:
         if phase == "rebut":
@@ -1799,14 +1902,11 @@ class Ask(Flow):
         if phase == "predictions":
             return [self.dir / "predictions.json"]
         if phase in self.MEMBER_FILES:
-            found = [
+            return [
                 self.dir / member.name / name
                 for member in self.panel
                 for name in self.MEMBER_FILES[phase]
             ]
-            if phase == "check":
-                found += [path for member in self.panel for path in saved_sources(self.dir / member.name)]
-            return found
         return [self.dir / {"frame": "frame.json", "summary": "summary.md", "result": "RESULT.md"}[phase]]
 
     def claim_files(self) -> list[Path]:
@@ -1944,15 +2044,16 @@ class Ask(Flow):
         data: dict[str, Any], folder: Path, ids: list[str], benchmarks: list[str] | None = None,
         interactive: bool = False,
     ) -> dict[str, Any]:  # fmt: skip
-        """Write a position and its claims once they agree with each other."""
+        """Check a position and its claims, then write them. Nothing is written if the reply is refused."""
         position = _texts(data, ("position",), folder.name)["position"]
         probabilities = validate_probabilities(data, ids, folder.name)
-        folder.mkdir(exist_ok=True)
-        write_json(folder / "claims.json", {"claims": data.get("claims")})
-        (folder / "position.md").write_text(position + "\n", encoding="utf-8")
         fields = [data.get(field) for field in ("settings", "interactions", "base_rates", "resolved")]
-        validate_draft(folder, "position.md", field_citations(fields))
-        claims = cc.load_claims(folder / "claims.json")
+        with tempfile.TemporaryDirectory(prefix="advice-position-") as temporary:
+            draft = Path(temporary)
+            write_json(draft / "claims.json", {"claims": data.get("claims")})
+            (draft / "position.md").write_text(position + "\n", encoding="utf-8")
+            validate_draft(draft, "position.md", field_citations(fields))
+            claims = cc.load_claims(draft / "claims.json")
         if not any(claim["load_bearing"] for claim in claims):
             raise AdviseError(f"{folder.name} marks no claim load-bearing, so nothing in it can be tested")
         by_id = {claim["id"]: claim for claim in claims}
@@ -1960,6 +2061,11 @@ class Ask(Flow):
         resolved = validate_resolved(data, ids, by_id, folder.name)
         settings = validate_settings(data, benchmarks or [], by_id, folder.name)
         interactions = validate_interactions(data, by_id, folder.name, interactive)
+        folder.mkdir(exist_ok=True)
+        # The caller writes initial.json last, so a stop before that leaves the member unanswered.
+        (folder / "initial.json").unlink(missing_ok=True)
+        write_json(folder / "claims.json", {"claims": claims})
+        (folder / "position.md").write_text(position + "\n", encoding="utf-8")
         return {
             "probabilities": probabilities, "base_rates": rates, "resolved": resolved, "settings": settings,
             "interactions": interactions,
@@ -2043,15 +2149,13 @@ class Ask(Flow):
 
     def resummarize(self) -> None:
         """Write the summary and the result again from the recorded replies, and nothing earlier."""
+        self.restore_evidence()
         pending = self.pending()
         first = self.PHASES.index("summary")
         if pending and self.PHASES.index(pending[0]) < first:
             raise AdviseError(f"{self.name} stopped at its {pending[0]} phase: finish it with 'advise.py ask'")
         self.recall_context()
-        self.save_progress(completed=list(self.PHASES[:first]))
-        for phase in self.PHASES[first:]:
-            for path in self.stale(phase):
-                path.unlink(missing_ok=True)
+        self.save_progress(completed=list(self.PHASES[:first]), cleanup=list(self.PHASES[first:]))
         self.all()
 
     def _positions(self) -> tuple[dict[str, Any], dict[str, set[str]], dict[str, set[str]]]:

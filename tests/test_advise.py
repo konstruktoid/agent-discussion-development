@@ -170,7 +170,7 @@ class TopicTest(unittest.TestCase):
 
     def test_command_with_missing_program_is_refused(self):
         claim = {"id": "C1", "text": "x", "confidence": "Certain", "load_bearing": True,
-                 "check": {"argv": ["rg", "x"]}}  # fmt: skip
+                 "check": {"argv": ["rg", "x"], "expect": ""}}  # fmt: skip
         advise.write_json(self.topic / "claims.json", {"claims": [claim]})
         with mock.patch.object(advise.cc.shutil, "which", return_value=None), \
                 mock.patch.object(advise.cc, "sandbox_available", return_value=True):  # fmt: skip
@@ -325,19 +325,268 @@ class ProgressTest(TopicTest):
             flow.all()
         self.assertEqual(seen, [[]])
 
-    def test_a_missing_saved_source_reruns_the_check(self):
+    def test_a_write_that_is_stopped_keeps_the_last_record(self):
+        flow = self.run_for()
+        flow.mark("draft")
+        before = sorted(path.name for path in self.topic.iterdir())
+        write = Path.write_text
+
+        def stopped(path, text, **options):
+            write(path, text[:10], **options)
+            raise KeyboardInterrupt
+
+        with mock.patch.object(Path, "write_text", stopped), self.assertRaises(KeyboardInterrupt):
+            flow.mark("check")
+        self.assertEqual(flow.completed(), ["draft"])
+        self.assertEqual(sorted(path.name for path in self.topic.iterdir()), before)
+
+    def test_a_redo_stopped_between_phases_still_clears_the_old_later_outputs(self):
         self.respond("accept")
-        (self.topic / "ADVICE.md").write_text("x")
-        checks = json.loads((self.topic / "checks.json").read_text())
-        checks["results"]["C1"]["saved_as"] = "sources/ab12.txt"
-        advise.write_json(self.topic / "checks.json", checks)
-        (self.topic / "sources" / "ab12.txt").write_text("text")
         flow = self.run_for()
         for phase in flow.PHASES:
             flow.mark(phase)
-        self.assertEqual(flow.pending(), [])
-        (self.topic / "sources" / "ab12.txt").unlink()
-        self.assertEqual(flow.pending()[0], "check")
+        (self.topic / "review-a.json").unlink()
+        flow.review = lambda: [self.review(slot, []) for slot in "ab"]
+        with mock.patch.object(flow, "commit", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            flow.all()
+        self.assertEqual(flow.completed(), ["draft", "check", "review"])
+        self.assertTrue((self.topic / "response.json").is_file())
+        seen = []
+
+        def revise():
+            seen.append((self.topic / "response.json").is_file())
+            self.respond("accept")
+            raise advise.AdviseError("stop")
+
+        # The second attempt keeps what the first one wrote: only files from before the redo are cleared.
+        for _ in range(2):
+            later = self.run_for()
+            later.revise = revise
+            with self.assertRaises(advise.AdviseError):
+                later.all()
+        self.assertEqual(seen, [False, True])
+
+    def finished_clone(self, claim, result):
+        """A finished run whose sources directory is missing, and the later phases that run again."""
+        self.respond("accept")
+        (self.topic / "ADVICE.md").write_text("x")
+        advise.write_json(self.topic / "claims.json", {"claims": [claim]})
+        digest = advise.cc.digest(self.topic / "claims.json")
+        advise.write_json(self.topic / "checks.json", {"claims_sha256": digest, "results": {"C1": result}})
+        flow = self.run_for()
+        for phase in flow.PHASES:
+            flow.mark(phase)
+        flow.save_progress(context=None)
+        (self.topic / "sources").rmdir()
+        calls = []
+        for phase in flow.PHASES:
+            setattr(flow, phase, lambda phase=phase: calls.append(phase))
+        return flow, calls
+
+    def files(self):
+        return {str(path): path.read_bytes() for path in self.topic.rglob("*") if path.is_file()}
+
+    def test_a_clone_reruns_only_the_check_unless_a_command_result_differs(self):
+        claim = {"id": "C1", "text": "x", "confidence": "Likely", "load_bearing": True,
+                 "check": {"argv": ["true"], "expect": ""}}  # fmt: skip
+        passed = {"status": "passed", "approval": "person", "exit_code": 0}
+        flow, calls = self.finished_clone(claim, {"evidence": "unsourced", "command": passed})
+        before = self.files()
+        with mock.patch.object(advise.cc, "run_check") as run, mock.patch("builtins.print"):
+            for stop in (KeyboardInterrupt, {"status": "not-run"}, {"status": "failed", "output": "timed out"}):
+                run.side_effect = [dict(stop) if isinstance(stop, dict) else stop]
+                with self.subTest(stop=stop), self.assertRaises((KeyboardInterrupt, advise.AdviseError)):
+                    flow.all()
+                self.assertEqual(self.files(), before)
+                self.assertFalse((self.topic / "sources").exists())
+            run.side_effect = [passed | {"approval": "sandbox"}]
+            flow.all()
+            self.assertEqual((calls, self.files()), ([], before))
+            # The restored directory is enough: the next run does not check again.
+            flow.all()
+            (self.topic / "sources").rmdir()
+            run.side_effect = [passed | {"status": "failed", "exit_code": 1}]
+            flow.all()
+        self.assertEqual(calls, ["rebut", "finish"])
+        checks = json.loads((self.topic / "checks.json").read_text())
+        self.assertEqual(checks["results"]["C1"]["command"]["status"], "failed")
+        self.assertEqual(
+            json.loads((self.topic / "problems.json").read_text())["problems"], ["C1 (load-bearing): command failed"]
+        )
+
+    def test_a_clone_fetches_a_missing_saved_source_and_keeps_the_later_phases(self):
+        source = {"type": "url", "location": "https://example.com", "date": "undated", "quote": "q" * 20}
+        claim = {"id": "C1", "text": "x", "confidence": "Likely", "load_bearing": True, "source": source}
+        with mock.patch.object(advise.cc, "fetch_url", return_value="q" * 20) as fetch, mock.patch("builtins.print"):
+            advise.write_json(self.topic / "claims.json", {"claims": [claim]})
+            result = advise.cc.check_claims(self.topic, None, None)["results"]["C1"]
+            saved = self.topic / result["saved_as"]
+            saved.unlink()
+            flow, calls = self.finished_clone(claim, result)
+            before = self.files()
+            fetch.side_effect = advise.cc.SourceError("offline")
+            with self.assertRaisesRegex(advise.AdviseError, "t: C1 .source unreadable.*Nothing was changed"):
+                flow.all()
+            self.assertEqual(self.files(), before)
+            fetch.side_effect = None
+            flow.all()
+        self.assertEqual(calls, [])
+        self.assertEqual(saved.read_text(), "q" * 20)
+
+    def test_a_restore_stopped_at_any_write_is_completed_by_the_next_run(self):
+        source = {"type": "url", "location": "https://example.com", "date": "undated", "quote": "q" * 20}
+        claim = {"id": "C1", "text": "x", "confidence": "Likely", "load_bearing": True, "source": source}
+        claim["check"] = {"argv": ["true"], "expect": ""}
+        passed = {"status": "passed", "approval": "sandbox", "exit_code": 0}
+        old = {"evidence": "quote-found", "saved_as": "sources/a.txt", "command": passed}
+        copy, write, replace = advise.shutil.copyfile, Path.write_text, Path.replace
+        steps = [0, 0]
+
+        def step(target):
+            """Count the writes in the topic, and say whether this one is where the run stops."""
+            steps[0] += str(target).startswith(str(self.topic))
+            return steps[0] == steps[1] and str(target).startswith(str(self.topic))
+
+        def torn_copy(start, target, **options):
+            if step(target):
+                write(Path(target), Path(start).read_text()[:5])
+                raise KeyboardInterrupt
+            return copy(start, target, **options)
+
+        def torn_write(path, text, **options):
+            if step(path):
+                write(path, text[:5], **options)
+                raise KeyboardInterrupt
+            return write(path, text, **options)
+
+        def stopped_replace(path, target):
+            if step(target):
+                raise KeyboardInterrupt
+            return replace(path, target)
+
+        stopped = True
+        with (
+            mock.patch.object(advise.cc, "fetch_url", return_value="The page says something else now."),
+            mock.patch.object(advise.cc, "run_check", side_effect=lambda *_: passed | {"output": "new"}),
+            mock.patch("builtins.print"),
+        ):
+            while stopped:
+                for name in ("problems.json", "progress.json"):
+                    (self.topic / name).unlink(missing_ok=True)
+                advise.write_json(self.topic / "problems.json", {"problems": []})
+                (self.topic / "sources").mkdir(exist_ok=True)
+                for path in (self.topic / "sources").iterdir():
+                    path.unlink()
+                self.review("a", [FINDING])
+                flow, calls = self.finished_clone(claim, old)
+                steps[:] = [0, steps[1] + 1]
+                with (
+                    self.subTest(step=steps[1]),
+                    mock.patch.object(advise.shutil, "copyfile", torn_copy),
+                    mock.patch.object(Path, "write_text", torn_write),
+                    mock.patch.object(Path, "replace", stopped_replace),
+                ):
+                    try:
+                        flow.all()
+                        stopped = False
+                    except KeyboardInterrupt:
+                        steps[1], at = -1, steps[1]
+                        flow.all()
+                        steps[1] = at
+                checks = json.loads((self.topic / "checks.json").read_text())
+                self.assertEqual(checks["results"]["C1"]["evidence"], "quote-missing")
+                saved = self.topic / checks["results"]["C1"]["saved_as"]
+                self.assertEqual(saved.read_text(), "The page says something else now.")
+                self.assertEqual(json.loads((self.topic / "command-output.json").read_text()), {"C1": "new"})
+                self.assertEqual(
+                    json.loads((self.topic / "problems.json").read_text())["problems"],
+                    ["C1 (load-bearing): quote-missing"],
+                )
+                # A stop while a phase is recorded repeats that phase.
+                self.assertEqual((set(calls), calls[-1]), ({"rebut", "finish"}, "finish"))
+                self.assertEqual([path.name for path in self.topic.glob(".*")], [])
+        self.assertGreater(steps[1], 5)
+
+    def test_a_restore_stopped_halfway_never_pairs_new_results_with_old_pages(self):
+        source = {"type": "url", "location": "https://example.com", "date": "undated", "quote": "q" * 20}
+        claim = {"id": "C1", "text": "x", "confidence": "Likely", "load_bearing": True, "source": source}
+        other = claim | {"id": "C2", "source": source | {"location": "https://example.org"}}
+        advise.write_json(self.topic / "claims.json", {"claims": [claim, other]})
+        with mock.patch.object(advise.cc, "fetch_url", return_value="q" * 20 + " old"):
+            results = advise.cc.check_claims(self.topic, None, None)["results"]
+        flow = self.run_for()
+        for phase in flow.PHASES:
+            flow.mark(phase)
+            setattr(flow, phase, lambda: None)
+        flow.save_progress(context=None)
+        self.respond("accept")
+        (self.topic / "ADVICE.md").write_text("x")
+        # The missing page belongs to a claim that is gone, so the files that are left satisfy the new results.
+        (self.topic / results["C2"]["saved_as"]).unlink()
+        advise.write_json(self.topic / "claims.json", {"claims": [claim]})
+        with mock.patch.object(advise.cc, "fetch_url", return_value="q" * 20 + " new"), mock.patch("builtins.print"):
+            with mock.patch.object(advise.shutil, "copytree", side_effect=KeyboardInterrupt):
+                with self.assertRaises(KeyboardInterrupt):
+                    flow.all()
+            flow.all()
+        self.assertEqual((self.topic / results["C1"]["saved_as"]).read_text(), "q" * 20 + " new")
+        self.assertEqual([path.name for path in self.topic.glob(".*")], [])
+
+    def test_a_restore_removes_command_output_that_the_new_check_did_not_produce(self):
+        claim = {"id": "C1", "text": "x", "confidence": "Likely", "load_bearing": True,
+                 "check": {"argv": ["true"], "expect": ""}}  # fmt: skip
+        passed = {"status": "passed", "approval": "sandbox", "exit_code": 0}
+        flow, calls = self.finished_clone(claim, {"evidence": "unsourced", "command": passed})
+        (self.topic / "command-output.json").write_text('{"C1": "old"}')
+        with mock.patch.object(advise.cc, "run_check", return_value=dict(passed)), mock.patch("builtins.print"):
+            flow.all()
+        self.assertEqual(calls, [])
+        self.assertFalse((self.topic / "command-output.json").exists())
+
+    def test_restored_evidence_restarts_a_review_that_only_one_reviewer_finished(self):
+        claim = {"id": "C1", "text": "x", "confidence": "Unsourced", "load_bearing": True}
+        flow, calls = self.finished_clone(claim, {"evidence": "unsourced", "command": {"status": "none"}})
+        flow.mark("check")
+        (self.topic / "review-b.json").unlink()
+        flow.review = lambda: calls.append(sorted(path.name for path in self.topic.glob("review-*.json")))
+        with mock.patch.object(flow, "clear", side_effect=KeyboardInterrupt), mock.patch("builtins.print"):
+            with self.assertRaises(KeyboardInterrupt):
+                flow.all()
+        # The evidence is restored now, so only the record says that the first review has to go.
+        self.assertTrue((self.topic / "sources").is_dir())
+        with mock.patch("builtins.print"):
+            flow.all()
+        self.assertEqual(calls[0], [])
+
+    def test_a_stopped_revision_is_not_checked_before_it_is_accepted(self):
+        claim = {"id": "C1", "text": "x", "confidence": "Unsourced", "load_bearing": True}
+        flow, calls = self.finished_clone(claim, {"evidence": "unsourced", "command": {"status": "none"}})
+        flow.mark("review")
+        advise.write_json(self.topic / "problems.json", {"problems": ["original"]})
+        added = claim | {"id": "C2", "check": {"argv": ["uncited"], "expect": ""}}
+        seen = []
+
+        def revise():
+            seen.append(json.loads((self.topic / "problems.json").read_text())["problems"])
+            raise advise.AdviseError("stop")
+
+        flow.revise = revise
+        # The revision may have changed only the draft, which no digest in checks.json covers.
+        (self.topic / "draft.md").write_text("half-edited [C1]")
+        with mock.patch.object(advise.cc, "check_claims", side_effect=AssertionError):
+            for claims in ([claim], [claim, added]):
+                advise.write_json(self.topic / "claims.json", {"claims": claims})
+                with self.subTest(claims=len(claims)), self.assertRaisesRegex(advise.AdviseError, "stop"):
+                    flow.all()
+        self.assertEqual((seen, calls), ([["original"], ["original"]], []))
+
+    def test_a_clone_stopped_before_the_recheck_leaves_the_check_to_it(self):
+        claim = {"id": "C1", "text": "x", "confidence": "Unsourced", "load_bearing": True}
+        flow, calls = self.finished_clone(claim, {"evidence": "unsourced", "command": {"status": "none"}})
+        flow.mark("revise")
+        with mock.patch.object(advise.cc, "check_claims", side_effect=AssertionError):
+            flow.all()
+        self.assertEqual(calls, ["recheck", "rebut", "finish"])
 
     def test_a_recheck_uses_the_recorded_context_or_stops(self):
         context = self.root / "context"
@@ -620,6 +869,23 @@ class PositionTest(unittest.TestCase):
                 {"probabilities": {}, "base_rates": {}, "resolved": {}, "settings": [], "interactions": []},
             )
 
+    def test_a_refused_position_writes_nothing_and_an_accepted_one_replaces_the_old(self):
+        claim = {"id": "C1", "text": "x", "confidence": "Unsourced", "load_bearing": True}
+        data = {"position": "New [C1].", "claims": [claim], "probabilities": {}}
+        old = {"position.md": "old", "claims.json": "old", "initial.json": "old"}
+        with tempfile.TemporaryDirectory() as temporary:
+            folder = Path(temporary) / "p1"
+            folder.mkdir()
+            for name, text in old.items():
+                (folder / name).write_text(text)
+            with mock.patch.object(advise, "validate_base_rates", side_effect=advise.AdviseError("bad rate")), \
+                    self.assertRaisesRegex(advise.AdviseError, "bad rate"):  # fmt: skip
+                advise.Ask._accept_position(data, folder, [])
+            self.assertEqual({path.name: path.read_text() for path in folder.iterdir()}, old)
+            advise.Ask._accept_position(data, folder, [])
+            self.assertEqual((folder / "position.md").read_text(), "New [C1].\n")
+            self.assertFalse((folder / "initial.json").exists())
+
     def test_a_load_bearing_claim_may_be_cited_in_a_field_instead_of_the_position(self):
         claims = [
             {"id": name, "text": "x", "confidence": "Unsourced", "load_bearing": True} for name in ("C1", "C2")
@@ -834,6 +1100,36 @@ class ResumeTest(unittest.TestCase):
             advise.write_json(Path(temporary) / "p3" / "claims.json", {"claims": [claim | {"text": "y"}]})
             with self.assertRaisesRegex(advise.AdviseError, "p3/claims.json changed"):
                 ask._positions()
+
+
+    def test_restored_evidence_restarts_only_the_unfinished_phase(self):
+        for phase, output in (("disprove", "disproof.json"), ("reply", "final.json")):
+            with self.subTest(phase=phase), tempfile.TemporaryDirectory() as temporary:
+                ask, root = make_ask(temporary), Path(temporary)
+                advise.write_json(root / "frame.json", FRAME)
+                claim = {"id": "C1", "text": "x", "confidence": "Unsourced", "load_bearing": True}
+                for member in ask.panel:
+                    (root / member.name).mkdir()
+                    advise.write_json(root / member.name / "claims.json", {"claims": [claim]})
+                    for name in ("position.md", "initial.json", "disproof.json"):
+                        (root / member.name / name).write_text("{}")
+                    advise.cc.check_claims(root / member.name, None, None)
+                (root / "p1" / output).write_text("{}")
+                (root / "p2" / "sources").rmdir()
+                done = list(ask.PHASES[: ask.PHASES.index(phase)])
+                ask.save_progress(completed=done, context=None)
+                seen = []
+
+                def stop(seen=seen, root=root):
+                    seen.append(sorted(str(path.relative_to(root)) for path in root.glob("p*/*.json")))
+                    raise advise.AdviseError("stop")
+
+                setattr(ask, phase, stop)
+                with mock.patch("builtins.print"), self.assertRaisesRegex(advise.AdviseError, "stop"):
+                    ask.all()
+                self.assertFalse([name for name in seen[0] if name.endswith(output)])
+                self.assertEqual(ask.completed(), done)
+                self.assertEqual("p1/disproof.json" in seen[0], phase == "reply")
 
 
 class SummaryTest(unittest.TestCase):
@@ -1903,6 +2199,40 @@ class AskFlowTest(unittest.TestCase):
             self.assertEqual(ask.pending(), [])
         self.assertEqual([(item["phase"], item["member"]) for item in self.sessions[before:]], [("summary", "p2")])
         self.assertIn("Rain is likely.", result.read_text())
+
+    def test_a_clone_asks_again_only_when_the_evidence_differs(self):
+        parser = advise.build_parser()
+        panel = [item for spec in self.PANEL for item in ("--with", spec)]
+        args = parser.parse_args(["ask", "Will it rain?", *panel, "--no-commit"])
+        folder = self.advice / "will-it-rain"
+        with (
+            mock.patch.object(advise, "ADVICE_DIR", self.advice),
+            mock.patch.object(advise, "run_agent", self.reply),
+            mock.patch.object(advise, "cost_summary", return_value="Cost: 0"),
+            mock.patch.object(advise.cc, "fetch_url", return_value="Rain fell on 3 of 10 comparable days.") as fetch,
+            mock.patch("sys.stdin") as stdin,
+            mock.patch("builtins.input", return_value="a"),
+            mock.patch("builtins.print"),
+        ):
+            stdin.isatty.return_value = True
+            advise.start_ask(args).all()
+            self.sessions.clear()
+            fetch.reset_mock()
+            advise.shutil.rmtree(folder / "p2" / "sources")
+            advise.start_ask(args).all()
+            self.assertEqual((self.sessions, fetch.call_count), ([], 1))
+            self.assertTrue((folder / "p2" / "sources").is_dir())
+            checks = json.loads((folder / "p2" / "checks.json").read_text())
+            checks["results"]["C2"]["evidence"] = "quote-missing"
+            advise.write_json(folder / "p2" / "checks.json", checks)
+            advise.shutil.rmtree(folder / "p2" / "sources")
+            again = parser.parse_args(["summarize", "will-it-rain", "--no-commit"])
+            with self.assertRaisesRegex(advise.AdviseError, "stopped at its disprove phase"):
+                advise.load_ask(again.topic, again).resummarize()
+            self.assertEqual(self.sessions, [])
+            advise.start_ask(args).all()
+        phases = {item["phase"] for item in self.sessions}
+        self.assertEqual(phases, {"disprove", "reply", "summary"})
 
     def test_every_phase(self):
         parser = advise.build_parser()

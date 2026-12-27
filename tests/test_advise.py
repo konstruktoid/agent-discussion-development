@@ -518,6 +518,34 @@ class ProgressTest(TopicTest):
         self.assertEqual(calls, [])
         self.assertFalse((self.topic / "command-output.json").exists())
 
+    def test_restored_evidence_restarts_a_review_that_only_one_reviewer_finished(self):
+        claim = {"id": "C1", "text": "x", "confidence": "Unsourced", "load_bearing": True}
+        flow, calls = self.finished_clone(claim, {"evidence": "unsourced", "command": {"status": "none"}})
+        flow.mark("check")
+        (self.topic / "review-b.json").unlink()
+        flow.review = lambda: calls.append(sorted(path.name for path in self.topic.glob("review-*.json")))
+        with mock.patch.object(flow, "clear", side_effect=KeyboardInterrupt), mock.patch("builtins.print"):
+            with self.assertRaises(KeyboardInterrupt):
+                flow.all()
+        # The evidence is restored now, so only the record says that the first review has to go.
+        self.assertTrue((self.topic / "sources").is_dir())
+        with mock.patch("builtins.print"):
+            flow.all()
+        self.assertEqual(calls[0], [])
+
+    def test_a_stopped_revision_is_not_checked_before_it_is_accepted(self):
+        claim = {"id": "C1", "text": "x", "confidence": "Unsourced", "load_bearing": True}
+        flow, calls = self.finished_clone(claim, {"evidence": "unsourced", "command": {"status": "none"}})
+        flow.mark("review")
+        advise.write_json(self.topic / "problems.json", {"problems": ["original"]})
+        added = claim | {"id": "C2", "check": {"argv": ["uncited"], "expect": ""}}
+        advise.write_json(self.topic / "claims.json", {"claims": [claim, added]})
+        seen = []
+        flow.revise = lambda: seen.append(json.loads((self.topic / "problems.json").read_text())["problems"])
+        with mock.patch.object(advise.cc, "check_claims", side_effect=AssertionError):
+            flow.all()
+        self.assertEqual((seen, calls), ([["original"]], ["recheck", "rebut", "finish"]))
+
     def test_a_clone_stopped_before_the_recheck_leaves_the_check_to_it(self):
         claim = {"id": "C1", "text": "x", "confidence": "Unsourced", "load_bearing": True}
         flow, calls = self.finished_clone(claim, {"evidence": "unsourced", "command": {"status": "none"}})

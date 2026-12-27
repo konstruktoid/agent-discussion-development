@@ -1441,6 +1441,12 @@ class Flow:
         # A recheck that is due replaces the results anyway.
         if not checked or pending[:1] == ["recheck"]:
             return
+        # A stopped revision can leave claims that nobody accepted, and the recheck after it checks the final ones.
+        if pending[:1] == ["revise"] and any(
+            read_json(path.with_name("checks.json")).get("claims_sha256") != cc.digest(path)
+            for path in self.claim_files()
+        ):
+            return
         folders = [
             path.parent for path in self.claim_files()
             if not all(saved.exists() for saved in saved_sources(path.parent))
@@ -1470,6 +1476,9 @@ class Flow:
             if changed:
                 index = self.PHASES.index(checked[-1]) + 1
                 self.save_progress(completed=list(self.PHASES[:index]), cleanup=list(self.PHASES[index:]))
+            elif pending[:1] == ["review"]:
+                # Both reviewers must read the same pages, and these may differ from what a finished review read.
+                self.save_progress(cleanup=[*{*(self.progress().get("cleanup") or []), "review"}])
             for folder, copy in fresh.items():
                 publish_evidence(copy, folder, folder in changed)
         print("check: the results " + ("differ, so the later phases run again" if changed else "are the same"))

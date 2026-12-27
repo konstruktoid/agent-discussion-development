@@ -58,8 +58,8 @@ removed from `progress.json`, so a redo that fails does not look complete, and r
 `cleanup` until their old files are deleted, so a redo that is stopped halfway does not reuse them. A
 fresh clone lacks the `sources` directory, which is not committed, so the evidence check runs again
 there, also when no source was saved. The later phases are kept if the results are the same, and rerun
-if they differ. If a source cannot be read or a command cannot be run this time, the run stops and
-changes nothing. `run` checks the evidence twice and asks
+if they differ. If a source that was read before cannot be read, or a command that ran before gives no
+exit status, the run stops and changes nothing. `run` checks the evidence twice and asks
 about each command both times, because the claims can change in between.
 
 ## Permissions

@@ -433,6 +433,91 @@ class ProgressTest(TopicTest):
         self.assertEqual(calls, [])
         self.assertEqual(saved.read_text(), "q" * 20)
 
+    def test_a_restore_stopped_at_any_write_is_completed_by_the_next_run(self):
+        source = {"type": "url", "location": "https://example.com", "date": "undated", "quote": "q" * 20}
+        claim = {"id": "C1", "text": "x", "confidence": "Likely", "load_bearing": True, "source": source}
+        claim["check"] = {"argv": ["true"], "expect": ""}
+        passed = {"status": "passed", "approval": "sandbox", "exit_code": 0}
+        old = {"evidence": "quote-found", "saved_as": "sources/a.txt", "command": passed}
+        copy, write, replace = advise.shutil.copyfile, Path.write_text, Path.replace
+        steps = [0, 0]
+
+        def step(target):
+            """Count the writes in the topic, and say whether this one is where the run stops."""
+            steps[0] += str(target).startswith(str(self.topic))
+            return steps[0] == steps[1] and str(target).startswith(str(self.topic))
+
+        def torn_copy(start, target, **options):
+            if step(target):
+                write(Path(target), Path(start).read_text()[:5])
+                raise KeyboardInterrupt
+            return copy(start, target, **options)
+
+        def torn_write(path, text, **options):
+            if step(path):
+                write(path, text[:5], **options)
+                raise KeyboardInterrupt
+            return write(path, text, **options)
+
+        def stopped_replace(path, target):
+            if step(target):
+                raise KeyboardInterrupt
+            return replace(path, target)
+
+        stopped = True
+        with (
+            mock.patch.object(advise.cc, "fetch_url", return_value="The page says something else now."),
+            mock.patch.object(advise.cc, "run_check", side_effect=lambda *_: passed | {"output": "new"}),
+            mock.patch("builtins.print"),
+        ):
+            while stopped:
+                for name in ("problems.json", "progress.json"):
+                    (self.topic / name).unlink(missing_ok=True)
+                advise.write_json(self.topic / "problems.json", {"problems": []})
+                (self.topic / "sources").mkdir(exist_ok=True)
+                for path in (self.topic / "sources").iterdir():
+                    path.unlink()
+                self.review("a", [FINDING])
+                flow, calls = self.finished_clone(claim, old)
+                steps[:] = [0, steps[1] + 1]
+                with (
+                    self.subTest(step=steps[1]),
+                    mock.patch.object(advise.shutil, "copyfile", torn_copy),
+                    mock.patch.object(Path, "write_text", torn_write),
+                    mock.patch.object(Path, "replace", stopped_replace),
+                ):
+                    try:
+                        flow.all()
+                        stopped = False
+                    except KeyboardInterrupt:
+                        steps[1], at = -1, steps[1]
+                        flow.all()
+                        steps[1] = at
+                checks = json.loads((self.topic / "checks.json").read_text())
+                self.assertEqual(checks["results"]["C1"]["evidence"], "quote-missing")
+                saved = self.topic / checks["results"]["C1"]["saved_as"]
+                self.assertEqual(saved.read_text(), "The page says something else now.")
+                self.assertEqual(json.loads((self.topic / "command-output.json").read_text()), {"C1": "new"})
+                self.assertEqual(
+                    json.loads((self.topic / "problems.json").read_text())["problems"],
+                    ["C1 (load-bearing): quote-missing"],
+                )
+                # A stop while a phase is recorded repeats that phase.
+                self.assertEqual((set(calls), calls[-1]), ({"rebut", "finish"}, "finish"))
+                self.assertEqual([path.name for path in self.topic.glob(".*")], [])
+        self.assertGreater(steps[1], 5)
+
+    def test_a_restore_removes_command_output_that_the_new_check_did_not_produce(self):
+        claim = {"id": "C1", "text": "x", "confidence": "Likely", "load_bearing": True,
+                 "check": {"argv": ["true"], "expect": ""}}  # fmt: skip
+        passed = {"status": "passed", "approval": "sandbox", "exit_code": 0}
+        flow, calls = self.finished_clone(claim, {"evidence": "unsourced", "command": passed})
+        (self.topic / "command-output.json").write_text('{"C1": "old"}')
+        with mock.patch.object(advise.cc, "run_check", return_value=dict(passed)), mock.patch("builtins.print"):
+            flow.all()
+        self.assertEqual(calls, [])
+        self.assertFalse((self.topic / "command-output.json").exists())
+
     def test_a_clone_stopped_before_the_recheck_leaves_the_check_to_it(self):
         claim = {"id": "C1", "text": "x", "confidence": "Unsourced", "load_bearing": True}
         flow, calls = self.finished_clone(claim, {"evidence": "unsourced", "command": {"status": "none"}})

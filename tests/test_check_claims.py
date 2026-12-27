@@ -138,9 +138,8 @@ class SourceTest(unittest.TestCase):
 
     def test_private_addresses_are_refused(self):
         for address in ("127.0.0.1", "10.0.0.1", "169.254.169.254"):
-            with self.subTest(address=address), self.resolve(address):
-                with self.assertRaises(cc.SourceError):
-                    cc.validate_url("https://example.com/")
+            with self.subTest(address=address), self.resolve(address), self.assertRaises(cc.SourceError):
+                cc.validate_url("https://example.com/")
 
     def test_redirects_are_checked(self):
         with self.resolve("127.0.0.1"), self.assertRaises(cc.SourceError):

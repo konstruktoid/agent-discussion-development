@@ -1,12 +1,14 @@
 """Tests for the orchestrator. No test starts an agent."""
 
 import datetime as dt
+import inspect
 import json
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from typing import ClassVar
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -125,9 +127,8 @@ class ValidationTest(unittest.TestCase):
             ["run", "t", "--second-reviewer", "other:m"],
             ["run", "t", "--max-usd", "nan"],
         ):
-            with self.subTest(bad=bad), mock.patch("sys.stderr"):
-                with self.assertRaises(SystemExit):
-                    parser.parse_args(bad)
+            with self.subTest(bad=bad), mock.patch("sys.stderr"), self.assertRaises(SystemExit):
+                parser.parse_args(bad)
 
 
 class TopicTest(unittest.TestCase):
@@ -172,10 +173,12 @@ class TopicTest(unittest.TestCase):
         claim = {"id": "C1", "text": "x", "confidence": "Certain", "load_bearing": True,
                  "check": {"argv": ["rg", "x"], "expect": ""}}  # fmt: skip
         advise.write_json(self.topic / "claims.json", {"claims": [claim]})
-        with mock.patch.object(advise.cc.shutil, "which", return_value=None), \
-                mock.patch.object(advise.cc, "sandbox_available", return_value=True):  # fmt: skip
-            with self.assertRaisesRegex(advise.AdviseError, "C1 runs rg, which is not installed"):
-                advise.validate_draft(self.topic)
+        with (
+            mock.patch.object(advise.cc.shutil, "which", return_value=None),
+            mock.patch.object(advise.cc, "sandbox_available", return_value=True),
+            self.assertRaisesRegex(advise.AdviseError, "C1 runs rg, which is not installed"),
+        ):
+            advise.validate_draft(self.topic)
 
     def test_packet_holds_no_review(self):
         with tempfile.TemporaryDirectory() as packet:
@@ -204,9 +207,11 @@ class TopicTest(unittest.TestCase):
         args = advise.build_parser().parse_args(
             ["run", "t", "--second-reviewer", "copilot:m"]
         )
-        with mock.patch.object(advise, "ADVICE_DIR", self.root / "advice"):
-            with self.assertRaisesRegex(advise.AdviseError, "REPLACE"):
-                advise.Run(args).draft()
+        with (
+            mock.patch.object(advise, "ADVICE_DIR", self.root / "advice"),
+            self.assertRaisesRegex(advise.AdviseError, "REPLACE"),
+        ):
+            advise.Run(args).draft()
 
     def test_review_refuses_claims_changed_after_the_check(self):
         checks = json.loads((self.topic / "checks.json").read_text())
@@ -214,9 +219,11 @@ class TopicTest(unittest.TestCase):
         args = advise.build_parser().parse_args(
             ["run", "t", "--second-reviewer", "copilot:m"]
         )
-        with mock.patch.object(advise, "ADVICE_DIR", self.root / "advice"):
-            with self.assertRaisesRegex(advise.AdviseError, "run the check again"):
-                advise.Run(args).review()
+        with (
+            mock.patch.object(advise, "ADVICE_DIR", self.root / "advice"),
+            self.assertRaisesRegex(advise.AdviseError, "run the check again"),
+        ):
+            advise.Run(args).review()
 
     def test_decisions_and_rechecks(self):
         (self.topic / "ADVICE.md").write_text("x")
@@ -525,9 +532,11 @@ class ProgressTest(TopicTest):
         (self.topic / results["C2"]["saved_as"]).unlink()
         advise.write_json(self.topic / "claims.json", {"claims": [claim]})
         with mock.patch.object(advise.cc, "fetch_url", return_value="q" * 20 + " new"), mock.patch("builtins.print"):
-            with mock.patch.object(advise.shutil, "copytree", side_effect=KeyboardInterrupt):
-                with self.assertRaises(KeyboardInterrupt):
-                    flow.all()
+            with (
+                mock.patch.object(advise.shutil, "copytree", side_effect=KeyboardInterrupt),
+                self.assertRaises(KeyboardInterrupt),
+            ):
+                flow.all()
             flow.all()
         self.assertEqual((self.topic / results["C1"]["saved_as"]).read_text(), "q" * 20 + " new")
         self.assertEqual([path.name for path in self.topic.glob(".*")], [])
@@ -549,9 +558,12 @@ class ProgressTest(TopicTest):
         flow.mark("check")
         (self.topic / "review-b.json").unlink()
         flow.review = lambda: calls.append(sorted(path.name for path in self.topic.glob("review-*.json")))
-        with mock.patch.object(flow, "clear", side_effect=KeyboardInterrupt), mock.patch("builtins.print"):
-            with self.assertRaises(KeyboardInterrupt):
-                flow.all()
+        with (
+            mock.patch.object(flow, "clear", side_effect=KeyboardInterrupt),
+            mock.patch("builtins.print"),
+            self.assertRaises(KeyboardInterrupt),
+        ):
+            flow.all()
         # The evidence is restored now, so only the record says that the first review has to go.
         self.assertTrue((self.topic / "sources").is_dir())
         with mock.patch("builtins.print"):
@@ -613,9 +625,11 @@ class ProgressTest(TopicTest):
             first.context = context
             first.remember_context()
             later = self.run_for()
-            with mock.patch.object(later, "remember_context", side_effect=RuntimeError("stop")):
-                with self.assertRaisesRegex(RuntimeError, "stop"):
-                    later.all()
+            with (
+                mock.patch.object(later, "remember_context", side_effect=RuntimeError("stop")),
+                self.assertRaisesRegex(RuntimeError, "stop"),
+            ):
+                later.all()
         self.assertEqual(later.context, context.resolve())
 
     def test_a_run_without_a_context_rechecks_commands_in_scratch_but_not_file_sources(self):
@@ -716,9 +730,8 @@ class AskCommandTest(unittest.TestCase):
         for panel in (claude, claude + claude, claude + ["--with", "claude:OPUS"],
                       claude + gpt + ["--with", "copilot:a", "--with", "copilot:b", "--with", "copilot:c"]):
             args = parser.parse_args(["ask", "q", *panel])
-            with self.subTest(panel=panel), mock.patch("sys.stderr"):
-                with self.assertRaises(SystemExit):
-                    advise.check_panel(parser, args)
+            with self.subTest(panel=panel), mock.patch("sys.stderr"), self.assertRaises(SystemExit):
+                advise.check_panel(parser, args)
         with mock.patch("sys.stderr"):
             advise.check_panel(parser, parser.parse_args(["ask", "q", *claude, *gpt]))
         with mock.patch("sys.stderr"), self.assertRaises(SystemExit):
@@ -839,20 +852,22 @@ class RepairTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             ask = make_ask(temporary)
             for replies, succeeds in ((["nothing", '{"k": 1}'], True), (["nothing", "still nothing"], False)):
-                calls = []
-
-                def session(member, phase, task, files, web, replies=list(replies)):
-                    calls.append((phase, web, sorted(files)))
-                    return replies.pop(0)
-
-                with self.subTest(succeeds=succeeds), mock.patch.object(ask, "_session", session):
+                with (
+                    self.subTest(succeeds=succeeds),
+                    mock.patch.object(ask, "_session", autospec=True, side_effect=replies) as session,
+                ):
                     with mock.patch("builtins.print"):
                         if succeeds:
                             self.assertEqual(ask._reply(ask.panel[0], "x", "t", {}, True, "k", dict), {"k": 1})
                         else:
                             with self.assertRaises(advise.AdviseError):
                                 ask._reply(ask.panel[0], "x", "t", {}, True, "k", dict)
-                    self.assertEqual(calls, [("x", True, []), ("x-repair", False, ["previous-reply.txt"])])
+                    signature = inspect.signature(advise.Ask._session)
+                    sent = [signature.bind(ask, *call.args, **call.kwargs).arguments for call in session.call_args_list]
+                    self.assertEqual(
+                        [(call["phase"], call["web"], sorted(call["files"])) for call in sent],
+                        [("x", True, []), ("x-repair", False, ["previous-reply.txt"])],
+                    )
 
 
 class PositionTest(unittest.TestCase):
@@ -902,10 +917,12 @@ class PositionTest(unittest.TestCase):
                 {"base_rates": {"F1": {"events": 1, "of": 5, "claim": "C2"}}},
                 {"resolved": {"F1": {"answer": "yes", "claim": "C2"}}},
             ):
-                with self.subTest(fields=fields):
-                    with mock.patch.object(advise, "validate_base_rates", return_value={}), \
-                            mock.patch.object(advise, "validate_resolved", return_value={}):  # fmt: skip
-                        advise.Ask._accept_position(data | fields, folder, [])
+                with (
+                    self.subTest(fields=fields),
+                    mock.patch.object(advise, "validate_base_rates", return_value={}),
+                    mock.patch.object(advise, "validate_resolved", return_value={}),
+                ):
+                    advise.Ask._accept_position(data | fields, folder, [])
             for bad in (
                 data, data | {"settings": [{"name": "C2"}]}, data | {"settings": "C2"}, data | {"unresolved": "C2"},
                 data | {"position": "Text.", "settings": [setting, {"held_claim": "C1"}]},
@@ -919,7 +936,7 @@ class PositionTest(unittest.TestCase):
             nested = [nested]
         self.assertEqual(advise.field_citations(nested), {"C1"})
 
-    CLAIMS = {
+    CLAIMS: ClassVar = {
         "C1": {"id": "C1", "source": {"type": "url", "location": "https://example.com"}},
         "C2": {"id": "C2", "confidence": "Unsourced"},
     }
@@ -1246,7 +1263,7 @@ class SummaryTextTest(unittest.TestCase):
 
 
 class DeferralTest(unittest.TestCase):
-    SUBS = ["a?", "b?", "c?"]
+    SUBS: ClassVar = ["a?", "b?", "c?"]
 
     def test_a_prediction_about_what_is_newly_required_needs_the_edition_checked(self):
         base = {"question": "Will DISA publish a revision that newly requires init_on_alloc=1?", "date": "2099-01-01",
@@ -1339,8 +1356,8 @@ class DeferralTest(unittest.TestCase):
 
 
 class SettingsTest(unittest.TestCase):
-    BENCHMARKS = ["CIS", "DISA STIG"]
-    CLAIMS = {
+    BENCHMARKS: ClassVar = ["CIS", "DISA STIG"]
+    CLAIMS: ClassVar = {
         "C1": {"id": "C1", "load_bearing": True, "source": {"type": "url"}},
         "C2": {"id": "C2", "load_bearing": True, "check": {"argv": ["true"]}},
         "C3": {"id": "C3", "load_bearing": False, "source": {"type": "url"}},
@@ -1800,7 +1817,7 @@ class SettingsTest(unittest.TestCase):
 
 
 class UnsupportedTest(unittest.TestCase):
-    CLAIMS = {"P1": {"C1"}, "P2": {"C1", "C2"}}
+    CLAIMS: ClassVar = {"P1": {"C1"}, "P2": {"C1", "C2"}}
 
     def test_a_claim_the_check_could_not_confirm_cannot_stand(self):
         stands = {"claim": "P2:C2", "verdict": "stands", "reason": "The cited source was unavailable."}
@@ -1986,7 +2003,7 @@ class QuotedEvidenceTest(unittest.TestCase):
 
 
 class ChallengeTest(unittest.TestCase):
-    CLAIMS = {"P1": {"C1"}, "P2": {"C1", "C2"}}
+    CLAIMS: ClassVar = {"P1": {"C1"}, "P2": {"C1", "C2"}}
 
     def test_every_claim_gets_one_verdict_and_disproof_needs_evidence(self):
         stands = {"claim": "P2:C1", "verdict": "stands", "reason": "Held."}
@@ -2043,7 +2060,7 @@ class ChallengeTest(unittest.TestCase):
 
 
 class ReplyStepTest(unittest.TestCase):
-    CLAIMS = {"P1": {"C1", "C2"}, "P2": {"C1"}}
+    CLAIMS: ClassVar = {"P1": {"C1", "C2"}, "P2": {"C1"}}
 
     def test_every_disproof_is_answered_once_and_a_defence_needs_evidence(self):
         concede = {"claim": "P1:C1", "verdict": "concede", "reason": "Fair."}
@@ -2106,7 +2123,7 @@ class AlignmentTest(TopicTest):
 class AskFlowTest(unittest.TestCase):
     """Run every phase with replies supplied by the test instead of agents."""
 
-    PANEL = ["claude:opus", "copilot:gpt-6", "copilot:gemini-3"]
+    PANEL: ClassVar = ["claude:opus", "copilot:gpt-6", "copilot:gemini-3"]
     DEFERRED = False
 
     def setUp(self):
@@ -2467,36 +2484,36 @@ class CommitTest(unittest.TestCase):
 class ThirdRunTest(unittest.TestCase):
     """Regression tests from the third run: which settings the collection already enables make a host weaker."""
 
-    PANEL = [advise.Participant("p1", "copilot", "gpt-6.1-terra"), advise.Participant("p2", "claude", "opus")]
-    C8 = {
+    PANEL: ClassVar = [advise.Participant("p1", "copilot", "gpt-6.1-terra"), advise.Participant("p2", "claude", "opus")]
+    C8: ClassVar = {
         "claim": "P2:C8", "verdict": "unsupported", "check": "Inspect the Set crypto policy block.",
         "because": "The non-FIPS update task also requires the policy file to exist and policy management enabled.",
     }  # fmt: skip
-    C8_REPLY = {
+    C8_REPLY: ClassVar = {
         "claim": "P2:C8", "verdict": "correct", "reason": "The disproof names conditions that my claim left out.",
         "corrected": "With default variables the role runs update-crypto-policies --set DEFAULT whenever "
                      "/etc/crypto-policies/config exists and no line in it is exactly that policy name.",
     }  # fmt: skip
-    C4 = {
+    C4: ClassVar = {
         "claim": "P1:C4", "verdict": "unsupported", "because": "The claim is marked Unsourced and has no source.",
         "check": "Compare FUTURE.pol with DEFAULT.pol for min_rsa_size.",
     }  # fmt: skip
-    C4_REPLY = {
+    C4_REPLY: ClassVar = {
         "claim": "P1:C4", "verdict": "defend", "reason": "The upstream policy files specify the minimums.",
         "evidence": 'https://gitlab.com/redhat-crypto/fedora-crypto-policies/-/raw/x/policies/FUTURE.pol: '
                     '"min_dh_size = 3072 min_dsa_size = 3072 min_rsa_size = 3072"',
     }  # fmt: skip
-    C29 = {
+    C29: ClassVar = {
         "claim": "P2:C29", "verdict": "disproved", "risk": "The count understates cross-role coordination.",
         "because": "The changelog also describes coordination between chrony and timesyncd in 0.3.0.",
         "instead": "At least two releases, 0.3.0 and 0.7.0, describe coordination between roles.", "evidence": "e",
     }  # fmt: skip
-    C29_REPLY = {
+    C29_REPLY: ClassVar = {
         "claim": "P2:C29", "verdict": "correct", "reason": "The disproof is right. The count is 2 of 10.",
         "corrected": "Of the 10 releases after 0.1.0, two added coordination between independently selected roles.",
         "count": {"events": 2, "of": 10},
     }  # fmt: skip
-    INITIAL = {
+    INITIAL: ClassVar = {
         "p1": {"base_rates": {"F3": {"none_found": "Only the changelog was searched."}}},
         "p2": {"base_rates": {
             "F3": {"events": 0, "of": 10, "rate": 0.0, "claim": "C26"},

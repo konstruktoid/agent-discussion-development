@@ -27,10 +27,10 @@ import tempfile
 import time
 import unicodedata
 import urllib.parse
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from collections.abc import Callable
-from typing import Any, NoReturn, TypeVar
+from typing import Any, ClassVar, NoReturn, TypeVar
 
 import check_claims as cc
 
@@ -1260,8 +1260,10 @@ def guessing_note(directories: list[Path]) -> list[str]:
     if not total or weak * 2 <= total:
         return []
     return [
-        f"**Most of this is guessing:** {weak} of {total} load-bearing claims are marked Guessing "
-        "or Unsourced, or passed no check.",
+        (
+            f"**Most of this is guessing:** {weak} of {total} load-bearing claims are marked Guessing "
+            "or Unsourced, or passed no check."
+        ),
         "",
     ]
 
@@ -1349,7 +1351,7 @@ class Flow:
     """
 
     PHASES: tuple[str, ...] = ()
-    LABELS: dict[str, str] = {}
+    LABELS: ClassVar[dict[str, str]] = {}
 
     def __init__(self, directory: Path, args: argparse.Namespace) -> None:
         self.dir = directory
@@ -1514,11 +1516,11 @@ class Run(Flow):
     """The phases of one topic: a draft, two blind reviews, and one revision."""
 
     PHASES = ("draft", "check", "review", "revise", "recheck", "rebut", "finish")
-    LABELS = {
+    LABELS: ClassVar[dict[str, str]] = {
         "draft": "draft", "check": "evidence check", "review": "reviews", "revise": "revision",
         "recheck": "evidence check", "rebut": "rebuttals", "finish": "advisory",
     }  # fmt: skip
-    FILES = {
+    FILES: ClassVar[dict[str, tuple[str, ...]]] = {
         "draft": ("draft.md", "claims.json"), "check": ("checks.json", "problems.json"),
         "review": ("review-a.json", "review-b.json"), "revise": ("response.json",),
         "recheck": ("checks.json", "problems.json"), "finish": ("ADVICE.md",),
@@ -1862,13 +1864,13 @@ class Ask(Flow):
     PHASES = (
         "frame", "independent", "predictions", "estimate", "check", "disprove", "reply", "summary", "result"
     )
-    LABELS = {
+    LABELS: ClassVar[dict[str, str]] = {
         "frame": "accepted frame", "independent": "independent positions",
         "predictions": "accepted predictions", "estimate": "estimates",
         "check": "evidence check", "disprove": "disproof", "reply": "replies", "summary": "summary",
         "result": "result",
     }  # fmt: skip
-    MEMBER_FILES = {
+    MEMBER_FILES: ClassVar[dict[str, tuple[str, ...]]] = {
         "independent": ("position.md", "claims.json", "initial.json"),
         "estimate": ("estimate.json",),
         "check": ("checks.json",),
@@ -2683,10 +2685,10 @@ def render_interactions(
         return []
     return [
         "## Interactions Checked", "",
-        "Each group of settings that share a mechanism, which one takes precedence, and what the group does. "
+        ("Each group of settings that share a mechanism, which one takes precedence, and what the group does. "
         "`none` means the model looked and found no interaction. A group two positions both checked is one row "
         "that cites both; where they differ, each precedence and effect is labelled. A row marked re-stated is "
-        "its author's own wording after correcting the claim.", "",
+        "its author's own wording after correcting the claim."), "",
         "| Mechanism | Settings | Precedence | Effect | Claim |", "|---|---|---|---|---|",
         *(_interaction_row(group) for group in merge_interactions(rows)), "",
     ]  # fmt: skip
@@ -2696,11 +2698,11 @@ def render_settings(benchmarks: list[str], rows: list[dict[str, Any]]) -> list[s
     """Tabulate each proposed setting against each benchmark: required, not required, or unknown, with the claim."""
     lines = [
         "## Benchmark Coverage", "",
-        "A setting any model shows as required is not beyond that benchmark. Each report cites the model's own "
+        ("A setting any model shows as required is not beyond that benchmark. Each report cites the model's own "
         "claim and the edition it checked; the claim is in the evidence check. Mapping evidence is a "
         "ComplianceAsCode control file, not the benchmark's own text. A report whose claim was withdrawn counts "
         "as unknown and cites nothing. The distribution default is what the distribution's own kernel does "
-        "before the collection sets anything.", "",
+        "before the collection sets anything."), "",
         "| Setting | " + " | ".join(_cell(name) for name in benchmarks) + " | Distribution default | Interaction "
         "with the collection's settings | Disputed |",
         "|---|" + "---|" * (len(benchmarks) + 3),
@@ -2730,8 +2732,8 @@ def render_settings(benchmarks: list[str], rows: list[dict[str, Any]]) -> list[s
     lines.append("")
     if held:
         lines += [
-            "Settings the collection already sets are not candidates; they are listed so that no forecast "
-            "or suggestion treats them as new. The table has one only when a model also named it differently:", "",
+            ("Settings the collection already sets are not candidates; they are listed so that no forecast "
+            "or suggestion treats them as new. The table has one only when a model also named it differently:"), "",
             *(f"- {_cell(row['name'])} ({', '.join(row['held_by'])})" for row in held), "",
         ]  # fmt: skip
     return lines
@@ -2890,13 +2892,13 @@ def render_disproof(
             entries.append("")
     return [
         "## Disproof", "",
-        f"{disproved} of {total} attempts to disprove a load-bearing claim succeeded in the attacker's view, "
+        (f"{disproved} of {total} attempts to disprove a load-bearing claim succeeded in the attacker's view, "
         "with every quote it cites found by the evidence check; "
         f"the claim's author conceded {conceded}. {unsupported} found only that the cited source does not "
         "establish the claim: such a claim stays open, and the check that would settle it is listed, unless "
         "its author corrected it or defended it with quotes the check found. "
         "Each piece of evidence is shown with what the evidence check found; agreement between models is "
-        "not evidence.",
+        "not evidence."),
         "", *entries,
     ]  # fmt: skip
 
@@ -2976,10 +2978,10 @@ def render_predictions(
     """Tabulate each prediction: base rates, and probabilities before and after the disprove pass."""
     lines = [
         "## Predictions", "",
-        "With two models both numbers are shown; with more, the median and the range in brackets. Each model "
+        ("With two models both numbers are shown; with more, the median and the range in brackets. Each model "
         "found its own base rate and gives it as a count of comparable cases. A prediction a model reports as "
         "already settled has no median, because what happened is not forecast; the report is the model's, and "
-        "the cited claim is in the evidence check.", "",
+        "the cited claim is in the evidence check."), "",
         "| ID | Prediction | Resolves | Resolution source | Comparison class | Base rates | Before | After |",
         "|---|---|---|---|---|---|---|---|",
     ]  # fmt: skip
